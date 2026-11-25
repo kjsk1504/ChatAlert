@@ -25,7 +25,10 @@ mkdir -p "$BUILD/SlackAlert.app/Contents/MacOS"
 swiftc -O -swift-version 5 -o "$BUILD/SlackAlert.app/Contents/MacOS/SlackAlert" SlackAlert.swift
 cp Info.plist "$BUILD/SlackAlert.app/Contents/Info.plist"
 # 서명 식별자를 고정해 두어야 전체 디스크 접근 권한이 앱에 붙는다
-codesign --force --sign - --identifier "$LABEL" "$BUILD/SlackAlert.app"
+# 인증서로 서명해야 재빌드해도 '전체 디스크 접근 권한'이 유지된다(ad-hoc 서명은 빌드마다
+# 서명 해시가 바뀌어 권한이 풀린다). Apple Development 인증서가 없으면 ad-hoc 으로 되돌아간다.
+IDENTITY="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk '/"Apple Development/ {print $2; exit}')}"
+codesign --force --sign "${IDENTITY:--}" --identifier "$LABEL" "$BUILD/SlackAlert.app"
 
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 pkill -x SlackAlert 2>/dev/null || true
