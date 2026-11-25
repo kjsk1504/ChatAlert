@@ -815,7 +815,13 @@ final class Sweep {
     private func showCard(center: NSPoint, app: NoteApp, kind: Kind, title: String, subtitle: String, body: String,
                           color: NSColor, delay: Double, seconds: Double, gen: Int, onConfirm: @escaping () -> Void) {
         let w: CGFloat = 480, h: CGFloat = 186
-        let panel = makePanel(NSRect(x: center.x - w / 2, y: center.y - h / 2, width: w, height: h), level: .screenSaver)
+        var box = NSRect(x: center.x - w / 2, y: center.y - h / 2, width: w, height: h)
+        // 앱 창이 화면 가장자리에 붙어 있으면 카드가 화면 밖으로 잘리므로 그 화면 안쪽으로 당긴다
+        if let s = NSScreen.screens.first(where: { $0.frame.contains(center) })?.visibleFrame {
+            box.origin.x = min(max(box.minX, s.minX + 12), s.maxX - w - 12)
+            box.origin.y = min(max(box.minY, s.minY + 12), s.maxY - h - 12)
+        }
+        let panel = makePanel(box, level: .screenSaver)
         let root = ClickView(frame: NSRect(x: 0, y: 0, width: w, height: h))   // 빈 곳 클릭은 무시
         let card = NSVisualEffectView(frame: root.bounds)
         root.addSubview(card)
