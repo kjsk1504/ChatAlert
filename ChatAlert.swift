@@ -1,4 +1,4 @@
-// SlackAlert — Slack·카카오톡·Discord 알림을 여러 모니터에 눈에 띄게 다시 보여 주는 메뉴 막대 앱
+// ChatAlert — Slack·카카오톡·Discord 알림을 여러 모니터에 눈에 띄게 다시 보여 주는 메뉴 막대 앱
 //
 // 동작:
 //   1. macOS 알림 기록(usernoted DB)에서 지켜보는 앱(NoteApp)의 알림만 주기적으로 읽는다.
@@ -6,18 +6,18 @@
 //      - 나를 @태그 / 1:1 DM  → 먼 모니터에서 그 앱 창까지 화면 가운데를 가로지르는 빛줄기 + 도착 카드
 //      - 그 밖의 활동           → 모든 모니터 오른쪽 위에 버블
 //      색은 앱마다 다르다 (Slack 흰색, 카카오톡 노란색, Discord 보라색 — 설정으로 바꿀 수 있다).
-//   3. 분류 근거와 알림 원본 필드는 ~/Library/Logs/SlackAlert.log 에 남겨 규칙을 다듬을 수 있게 한다.
+//   3. 분류 근거와 알림 원본 필드는 ~/Library/Logs/ChatAlert.log 에 남겨 규칙을 다듬을 수 있게 한다.
 //
-// 설정: ~/.config/slack-alert/config.json (바뀌면 자동으로 다시 읽는다)
-// 시험: SlackAlert --demo [slack|kakao|discord-]mention|dm|activity
+// 설정: ~/.config/chat-alert/config.json (바뀌면 자동으로 다시 읽는다)
+// 시험: ChatAlert --demo [slack|kakao|discord-]mention|dm|activity
 
 import AppKit
 import QuartzCore
 import SQLite3
 
 let home = NSHomeDirectory()
-let configPath = home + "/.config/slack-alert/config.json"
-let logPath = home + "/Library/Logs/SlackAlert.log"
+let configPath = home + "/.config/chat-alert/config.json"
+let logPath = home + "/Library/Logs/ChatAlert.log"
 let notifDBPath = home + "/Library/Group Containers/group.com.apple.usernoted/db2/db"
 
 // MARK: - 지켜보는 앱
@@ -1274,7 +1274,7 @@ final class App: NSObject, NSApplicationDelegate {
         guard text != lastState, status != nil else { return }
         lastState = text
         stateItem.title = text
-        status.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "SlackAlert")
+        status.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "ChatAlert")
     }
 
     @objc private func runDemoItem(_ sender: NSMenuItem) {
@@ -1304,7 +1304,7 @@ var demoArg: String?
 if let i = args.firstIndex(of: "--demo") { demoArg = i + 1 < args.count ? args[i + 1] : "mention" }
 
 // 분류 규칙 점검 (카카오톡·Discord 알림 형식을 로그로 확인한 뒤 규칙을 맞출 때 쓴다):
-//   SlackAlert --classify <slack|kakao|discord> "제목" "부제" "본문"
+//   ChatAlert --classify <slack|kakao|discord> "제목" "부제" "본문"
 if let i = args.firstIndex(of: "--classify") {
     let rest = Array(args.dropFirst(i + 1))
     let which = NoteApp(rawValue: rest.first?.lowercased() ?? "") ?? .slack
