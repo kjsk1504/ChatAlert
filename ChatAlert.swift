@@ -76,7 +76,7 @@ enum NoteApp: String, CaseIterable {
     /// 카드 [확인] 버튼 문구
     var confirmLabel: String {
         switch self {
-        case .slack: return "확인 — 채널로 이동"
+        case .slack: return "확인 — Slack 열기"
         case .kakao: return "확인 — 카카오톡 열기"
         case .discord: return "확인 — Discord 열기"
         }
@@ -415,72 +415,25 @@ func target(for n: AlertNote, kind: Kind) -> AlertTarget {
                        url: deepLink(in: n))
 }
 
-func detectTeamID() -> String? {
-    let p = home + "/Library/Application Support/Slack/storage/root-state.json"
-    guard let d = FileManager.default.contents(atPath: p),
-          let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
-          let ws = j["workspaces"] as? [String: Any] else { return nil }
-    return ws.keys.sorted().first
-}
-
-func pressKey(_ code: CGKeyCode, flags: CGEventFlags = []) {
-    let src = CGEventSource(stateID: .hidSystemState)
-    for down in [true, false] {
-        let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down)
-        e?.flags = flags
-        e?.post(tap: .cghidEventTap)
-    }
-}
-
-func typeText(_ s: String) {
-    let src = CGEventSource(stateID: .hidSystemState)
-    let units = Array(s.utf16)
-    for down in [true, false] {
-        let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: down)
-        units.withUnsafeBufferPointer { e?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress) }
-        e?.post(tap: .cghidEventTap)
-    }
-}
-
 /// 알림이 가리키는 대화를 해당 앱에서 연다
 @MainActor
 func openTarget(_ t: AlertTarget, cfg: Config) {
+    // Slack 은 채널을 찾아가지 않고 Slack 창만 앞으로 가져와 포커스를 준다(2026-11-25 사용자 지시 —
+    // 예전의 slack:// 주소·빠른 전환(⌘K) 입력은 느리고 자주 엉뚱한 데로 갔다).
+    if t.app == .slack {
+        log("이동: Slack 을 앞으로 가져옴")
+        activateApp(.slack)
+        return
+    }
     // 알림 안에 바로 열 수 있는 주소가 있으면 그것부터 쓴다
     if let url = t.url {
         log("이동: \(url.absoluteString)")
         NSWorkspace.shared.open(url)
         return
     }
-    guard t.app == .slack else {
-        // 카카오톡·Discord 는 특정 대화를 가리키는 공개 주소가 없어 앱만 앞으로 가져온다
-        // (창을 닫아 두었으면 다시 띄운다)
-        log("이동: \(t.app.label) 을(를) 앞으로 가져옴 (\(t.switchName))")
-        activateApp(t.app)
-        return
-    }
-    let team = cfg.teamID.isEmpty ? (detectTeamID() ?? "") : cfg.teamID
-    if let ch = t.channelID, !team.isEmpty,
-       let url = URL(string: "slack://channel?team=\(team)&id=\(ch)") {
-        log("이동: \(url.absoluteString)")
-        NSWorkspace.shared.open(url)
-        return
-    }
-    activateApp(.slack)
-    guard !t.switchName.isEmpty else { return }
-    // 채널 ID 를 모르면 빠른 전환(⌘K)으로 이름을 입력한다 — 손쉬운 사용 권한 필요
-    let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-    guard AXIsProcessTrustedWithOptions(opts) else {
-        log("이동: 손쉬운 사용 권한이 없어 Slack 만 앞으로 가져옴 (\(t.switchName))")
-        return
-    }
-    log("이동: 빠른 전환으로 '\(t.switchName)'")
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-        pressKey(40, flags: .maskCommand)            // ⌘K
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            typeText(t.switchName)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { pressKey(36) }   // Return
-        }
-    }
+    // 카카오톡·Discord 는 특정 대화를 가리키는 공개 주소가 없어 앱만 앞으로 가져온다
+    log("이동: \(t.app.label) 을(를) 앞으로 가져옴 (\(t.switchName))")
+    activateApp(t.app)
 }
 
 // MARK: - 화면 도우미
@@ -536,10 +489,12 @@ func appWindowRect(_ app: NoteApp) -> NSRect? {
 }
 
 /// 그 앱을 앞으로 가져온다. 떠 있지 않으면(창을 닫아 두었으면) 다시 띄운다.
+/// 앱을 맨 앞으로 가져와 포커스를 준다. 실행 중이어도 `NSRunningApplication.activate()` 대신
+/// `openApplication` 을 쓴다 — 이 앱은 뒤에 머무는 메뉴 막대 앱이라 macOS 14 이후의 '협조적 활성화'에서
+/// activate() 가 무시될 수 있고, openApplication 은 다시 열기 이벤트도 보내 최소화·닫힌 창을 되살린다.
 func activateApp(_ which: NoteApp) {
-    if let app = NSRunningApplication.runningApplications(withBundleIdentifier: which.bundleID).first {
-        app.activate()
-    } else if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: which.bundleID) {
+    if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: which.bundleID) {
+        NSRunningApplication.runningApplications(withBundleIdentifier: which.bundleID).first?.unhide()
         let conf = NSWorkspace.OpenConfiguration()
         conf.activates = true
         NSWorkspace.shared.openApplication(at: url, configuration: conf)
