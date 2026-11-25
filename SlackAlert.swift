@@ -45,6 +45,7 @@ func log(_ msg: String) {
 
 struct Config {
     var myNames: [String] = []            // 태그 감지용 내 이름들 (@ 뒤에 오는 표시 이름)
+    var myUserIDs: [String] = []          // 내 Slack 사용자 ID (본문에 <@U…> 로 남는 경우 대비)
     var pollInterval = 0.7                // 알림 기록을 읽는 주기(초)
     var sweepSeconds = 1.3                // 빛줄기가 끝까지 가는 시간(초)
     var holdSeconds = 2.8                 // 도착 뒤 카드·테두리가 남아 있는 시간(초)
@@ -54,7 +55,7 @@ struct Config {
     var bubbleOnMainScreen = true         // 주 모니터(macOS 배너가 뜨는 곳)에도 버블을 띄울지
     var mainScreenBubbleOffset = 96.0     // 주 모니터에서는 macOS 배너 아래로 내린다
     var dmTitleHeuristic = true           // 채널 ID 를 못 찾으면 제목 모양으로 1:1 DM 을 추정
-    var quietWhenSlackFrontmost = true    // Slack 을 보고 있을 때는 띄우지 않음
+    var quietWhenSlackFrontmost = false   // true 면 Slack 을 보고 있을 때 띄우지 않음
     var logBodyChars = 60                 // 로그에 남길 본문 글자 수(0 이면 안 남김)
     var cardSeconds = 15.0                // 태그·DM 카드([확인]·[닫기])가 남아 있는 시간(초)
     var teamID = ""                       // 비우면 Slack 로컬 설정(root-state.json)에서 찾는다
@@ -65,6 +66,7 @@ struct Config {
               let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return c }
         func num(_ k: String) -> Double? { (j[k] as? NSNumber)?.doubleValue }
         if let v = j["myNames"] as? [String] { c.myNames = v }
+        if let v = j["myUserIDs"] as? [String] { c.myUserIDs = v }
         if let v = num("pollInterval") { c.pollInterval = max(0.3, v) }
         if let v = num("sweepSeconds") { c.sweepSeconds = max(0.3, v) }
         if let v = num("holdSeconds") { c.holdSeconds = max(0.5, v) }
@@ -208,6 +210,10 @@ func slackChannelID(in s: String) -> String? {
 
 func classify(_ n: SlackNote, _ cfg: Config) -> (Kind, String) {
     let text = [n.title, n.subtitle, n.body].joined(separator: "\n").lowercased()
+    // 사용자 ID 는 제목·부제·본문에서만 찾는다 (식별자 쪽에는 받는 사람으로 늘 들어 있을 수 있다)
+    for id in cfg.myUserIDs where !id.isEmpty {
+        if text.contains(id.lowercased()) { return (.mention, "본문에 \(id)") }
+    }
     for name in cfg.myNames where !name.isEmpty {
         if text.contains("@" + name.lowercased()) { return (.mention, "본문에 @\(name)") }
     }

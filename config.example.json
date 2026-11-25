@@ -1,5 +1,10 @@
 {
-  "myNames": ["홍길동"],
+  "myNames": [
+    "홍길동"
+  ],
+  "myUserIDs": [
+    "U0XXXXXXXXX"
+  ],
   "pollInterval": 0.7,
   "sweepSeconds": 1.3,
   "holdSeconds": 2.8,
@@ -9,7 +14,7 @@
   "bubbleOnMainScreen": true,
   "mainScreenBubbleOffset": 96,
   "dmTitleHeuristic": true,
-  "quietWhenSlackFrontmost": true,
+  "quietWhenSlackFrontmost": false,
   "logBodyChars": 60,
   "cardSeconds": 15,
   "teamID": ""
