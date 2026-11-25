@@ -26,6 +26,7 @@
   "discordChannelHeuristic": true,
   "kakaoMutedBubble": true,
   "kakaoMutedWaitSeconds": 2.5,
+  "hideContent": ["kakao", "discord"],
   "quietWhenAppFrontmost": false,
   "logBodyChars": 60,
   "cardSeconds": 15,

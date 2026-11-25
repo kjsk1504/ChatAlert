@@ -129,6 +129,8 @@ struct Config {
     var discordChannelHeuristic = true    // Discord: 제목의 (#채널) 표시로 서버 채널을 가려냄
     var kakaoMutedBubble = true           // 카카오톡: 알림 없이 Dock 배지만 늘면(알림 꺼진 채팅방) 버블을 띄움
     var kakaoMutedWaitSeconds = 2.5       // 배지가 는 뒤 그만큼 기다려도 알림이 없으면 알림 꺼진 방으로 봄
+    // 버블·카드에 보낸 사람·방 이름·본문을 보이지 않고 '새 메시지가 왔습니다'만 띄울 앱(2026-11-25 사용자 지시)
+    var hideContentApps: Set<NoteApp> = [.kakao, .discord]
     var quietWhenAppFrontmost = false     // true 면 그 앱을 보고 있을 때 띄우지 않음
     var logBodyChars = 60                 // 로그에 남길 본문 글자 수(0 이면 안 남김)
     var cardSeconds = 15.0                // 태그·DM 카드([확인]·[닫기])가 남아 있는 시간(초)
@@ -171,6 +173,7 @@ struct Config {
         if let v = j["discordChannelHeuristic"] as? Bool { c.discordChannelHeuristic = v }
         if let v = j["kakaoMutedBubble"] as? Bool { c.kakaoMutedBubble = v }
         if let v = j["kakaoMutedWaitSeconds"] as? Double { c.kakaoMutedWaitSeconds = v }
+        if let v = j["hideContent"] as? [String] { c.hideContentApps = Set(v.compactMap { NoteApp(rawValue: $0.lowercased()) }) }
         // 예전 키(Slack 전용 이름)도 그대로 받아 준다
         if let v = j["quietWhenSlackFrontmost"] as? Bool { c.quietWhenAppFrontmost = v }
         if let v = j["quietWhenAppFrontmost"] as? Bool { c.quietWhenAppFrontmost = v }
@@ -843,7 +846,8 @@ final class Sweep {
         head.frame = NSRect(x: 24 + iconSize + 8, y: h - 36, width: w - 44 - iconSize - 8, height: 20)
         card.addSubview(head)
         let who = label(subtitle.isEmpty ? title : "\(title)  ·  \(subtitle)", size: 21, weight: .semibold)
-        who.frame = NSRect(x: 26, y: h - 70, width: w - 44, height: 28)
+        // 본문이 없으면(내용 숨김) 제목을 머리글과 버튼 사이 가운데로 내린다
+        who.frame = NSRect(x: 26, y: body.isEmpty ? 90 : h - 70, width: w - 44, height: 28)
         card.addSubview(who)
         let msg = label(body, size: 15, weight: .regular, color: .secondaryLabelColor, lines: 2)
         msg.frame = NSRect(x: 26, y: 58, width: w - 44, height: 44)
@@ -1034,7 +1038,8 @@ final class BubbleCenter {
         fx.addSubview(icon)
         let x: CGFloat = 64, btnW: CGFloat = 52, w = size.width - x - 14 - btnW - 8
         let t = label(subtitle.isEmpty ? title : "\(title)  ·  \(subtitle)", size: 13, weight: .semibold)
-        t.frame = NSRect(x: x, y: size.height - 32, width: w, height: 18)
+        // 본문이 없으면(내용 숨김) 제목을 세로 가운데에 둔다
+        t.frame = NSRect(x: x, y: body.isEmpty ? (size.height - 18) / 2 : size.height - 32, width: w, height: 18)
         fx.addSubview(t)
         let m = label(body, size: 12, weight: .regular, color: .secondaryLabelColor, lines: 2)
         m.frame = NSRect(x: x, y: 12, width: w, height: 36)
@@ -1182,11 +1187,16 @@ final class App: NSObject, NSApplicationDelegate {
                 openTarget(t, cfg: self.cfg)
             }
         }
+        // 내용을 숨기는 앱은 알림이 왔다는 것만 보인다(어느 앱인지는 아이콘·색·머리글로 안다)
+        let hide = cfg.hideContentApps.contains(n.app)
+        let title = hide ? "새 메시지가 왔습니다" : n.title
+        let subtitle = hide ? "" : n.subtitle
+        let body = hide ? "" : n.body
         switch kind {
         case .mention, .dm:
-            sweep.run(app: n.app, kind: kind, title: n.title, subtitle: n.subtitle, body: n.body, cfg: cfg, onConfirm: go)
+            sweep.run(app: n.app, kind: kind, title: title, subtitle: subtitle, body: body, cfg: cfg, onConfirm: go)
         case .activity:
-            bubbles.show(app: n.app, title: n.title, subtitle: n.subtitle, body: n.body, cfg: cfg, onConfirm: go)
+            bubbles.show(app: n.app, title: title, subtitle: subtitle, body: body, cfg: cfg, onConfirm: go)
         }
     }
 
