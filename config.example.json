@@ -1,0 +1,16 @@
+{
+  "myNames": ["홍길동"],
+  "pollInterval": 0.7,
+  "sweepSeconds": 1.3,
+  "holdSeconds": 2.8,
+  "sweepColor": "#FF3B6B",
+  "bubbleSeconds": 7,
+  "bubbleMax": 4,
+  "bubbleOnMainScreen": true,
+  "mainScreenBubbleOffset": 96,
+  "dmTitleHeuristic": true,
+  "quietWhenSlackFrontmost": true,
+  "logBodyChars": 60,
+  "cardSeconds": 15,
+  "teamID": ""
+}
