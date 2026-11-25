@@ -128,7 +128,8 @@ struct Config {
     var dmTitleHeuristic = true           // Slack: 채널 ID 를 못 찾으면 제목 모양으로 1:1 DM 을 추정
     var discordChannelHeuristic = true    // Discord: 제목의 (#채널) 표시로 서버 채널을 가려냄
     var kakaoMutedBubble = true           // 카카오톡: 알림 없이 Dock 배지만 늘면(알림 꺼진 채팅방) 버블을 띄움
-    var kakaoMutedWaitSeconds = 2.5       // 배지가 는 뒤 그만큼 기다려도 알림이 없으면 알림 꺼진 방으로 봄
+    var kakaoMutedWaitSeconds = 8.0       // 배지가 는 뒤 그만큼 기다려도 알림이 없으면 알림 꺼진 방으로 봄
+                                          // (알림 기록이 배지보다 5초쯤 늦게 들어오는 때가 있어 넉넉히 둔다)
     // 버블·카드에 보낸 사람·방 이름·본문을 보이지 않고 '새 메시지가 왔습니다'만 띄울 앱(2026-11-25 사용자 지시)
     var hideContentApps: Set<NoteApp> = [.kakao, .discord]
     var quietWhenAppFrontmost = false     // true 면 그 앱을 보고 있을 때 띄우지 않음
@@ -946,7 +947,10 @@ final class BubbleCenter {
     private let gap: CGFloat = 10
     private let margin: CGFloat = 14
 
-    func show(app: NoteApp, title: String, subtitle: String, body: String, cfg: Config, onConfirm: @escaping () -> Void) {
+    /// 돌려주는 함수를 부르면 그 버블을 닫는다(이미 닫혔으면 아무 일도 없음)
+    @discardableResult
+    func show(app: NoteApp, title: String, subtitle: String, body: String, cfg: Config,
+              onConfirm: @escaping () -> Void) -> () -> Void {
         let b = Bubble()
         let screens = NSScreen.screens.filter { cfg.bubbleOnMainScreen || $0 != NSScreen.screens.first }
         for s in screens {
@@ -964,6 +968,7 @@ final class BubbleCenter {
         DispatchQueue.main.asyncAfter(deadline: .now() + cfg.bubbleSeconds) { [weak self, weak b] in
             if let self, let b { self.dismiss(b) }
         }
+        return { [weak self, weak b] in if let self, let b { self.dismiss(b) } }
     }
 
     private var lastCfg = Config()
@@ -1076,6 +1081,8 @@ final class App: NSObject, NSApplicationDelegate {
     // 카카오톡 '알림 꺼진 채팅방' 감지: MyTaskbar 가 보내는 Dock 배지 값과 마지막 카카오톡 알림 시각
     private var kakaoBadge: Int?
     private var lastKakaoNoteAt = Date.distantPast
+    // 마지막 '알림 꺼진 채팅방' 버블을 닫는 함수와 띄운 시각 — 카카오톡 알림이 늦게 기록되면 거둔다
+    private var mutedBubbleCloser: (close: () -> Void, at: Date)?
     private var lastLoggedError: String?
     let demo: String?
 
@@ -1130,9 +1137,10 @@ final class App: NSObject, NSApplicationDelegate {
             if self.paused { return }
             if self.cfg.quietWhenAppFrontmost,
                NSWorkspace.shared.frontmostApplication?.bundleIdentifier == NoteApp.kakao.bundleID { return }
-            self.bubbles.show(app: .kakao, title: "알림 꺼진 채팅방", subtitle: "",
+            let close = self.bubbles.show(app: .kakao, title: "알림 꺼진 채팅방", subtitle: "",
                               body: "새 메시지 \(added)개 · 안 읽은 메시지 \(self.kakaoBadge ?? count)개",
                               cfg: self.cfg, onConfirm: { activateApp(.kakao) })
+            self.mutedBubbleCloser = (close, Date())
         }
     }
 
@@ -1166,7 +1174,16 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     private func handle(_ n: AlertNote) {
-        if n.app == .kakao { lastKakaoNoteAt = Date() }
+        if n.app == .kakao {
+            lastKakaoNoteAt = Date()
+            // 알림 기록이 배지보다 몇 초 늦게 들어오는 때가 있다(2026-11-25 실측 약 5초, 사진 첨부 알림).
+            // 그새 '알림 꺼진 채팅방' 버블을 띄웠다면 잘못 본 것이니 거둔다.
+            if let m = mutedBubbleCloser, Date().timeIntervalSince(m.at) < 20 {
+                m.close()
+                mutedBubbleCloser = nil
+                log("[카카오톡/알림 꺼진 방] 알림이 늦게 들어와 버블을 거둠")
+            }
+        }
         let (kind, why) = classify(n, cfg)
         let bodyLog = cfg.logBodyChars > 0 ? String(n.body.prefix(cfg.logBodyChars)) : "(생략)"
         // 원본 필드를 그대로 남긴다 — 카카오톡·Discord 분류 규칙을 나중에 실제 알림으로 맞추기 위해

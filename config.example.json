@@ -25,7 +25,7 @@
   "dmTitleHeuristic": true,
   "discordChannelHeuristic": true,
   "kakaoMutedBubble": true,
-  "kakaoMutedWaitSeconds": 2.5,
+  "kakaoMutedWaitSeconds": 8,
   "hideContent": ["kakao", "discord"],
   "quietWhenAppFrontmost": false,
   "logBodyChars": 60,
