@@ -3,7 +3,7 @@
 // 동작:
 //   1. macOS 알림 기록(usernoted DB)에서 지켜보는 앱(NoteApp)의 알림만 주기적으로 읽는다.
 //   2. 알림을 분류한다.
-//      - 나를 @태그 / 1:1 DM  → 먼 모니터에서 그 앱 창까지 화면 가운데를 가로지르는 빛줄기 + 도착 카드
+//      - 나를 @태그 / 1:1 DM  → 그 앱 창까지 모니터를 가로지르는 빛줄기 + 도착 카드 (Slack 은 왼쪽으로, 카카오톡·Discord 는 오른쪽으로)
 //      - 그 밖의 활동           → 모든 모니터 오른쪽 위에 버블
 //      색은 앱마다 다르다 (Slack 흰색, 카카오톡 노란색, Discord 보라색 — 설정으로 바꿀 수 있다).
 //   3. 분류 근거와 알림 원본 필드는 ~/Library/Logs/ChatAlert.log 에 남겨 규칙을 다듬을 수 있게 한다.
@@ -52,6 +52,15 @@ enum NoteApp: String, CaseIterable {
         case .slack: return "#FFFFFF"
         case .kakao: return "#FEE500"
         case .discord: return "#9B6BFF"
+        }
+    }
+
+    /// 빛줄기가 흐르는 방향 기본값 — Slack 은 왼쪽으로, 카카오톡·Discord 는 오른쪽으로(2026-11-25 사용자 지시).
+    /// 앱마다 방향이 달라 빛줄기만 보고도 어느 앱인지 알 수 있다.
+    var defaultSweepLeft: Bool {
+        switch self {
+        case .slack: return true
+        case .kakao, .discord: return false
         }
     }
 
@@ -110,6 +119,8 @@ struct Config {
     var holdSeconds = 2.8                 // 도착 뒤 카드·테두리가 남아 있는 시간(초)
     // 앱별 강조색. 예전 설정 키 sweepColor 는 더 읽지 않는다 — 앱별 색을 덮어 버리기 때문이다.
     var appColors: [NoteApp: String] = Dictionary(uniqueKeysWithValues: NoteApp.allCases.map { ($0, $0.defaultColor) })
+    // 앱별 빛줄기 방향: true 면 왼쪽으로(오른쪽 끝 모니터에서 출발), false 면 오른쪽으로(왼쪽 끝에서 출발)
+    var sweepLeft: [NoteApp: Bool] = Dictionary(uniqueKeysWithValues: NoteApp.allCases.map { ($0, $0.defaultSweepLeft) })
     var bubbleSeconds = 7.0               // 버블이 떠 있는 시간(초)
     var bubbleMax = 4                     // 모니터마다 동시에 보일 버블 수
     var bubbleOnMainScreen = true         // 주 모니터(macOS 배너가 뜨는 곳)에도 버블을 띄울지
@@ -142,6 +153,14 @@ struct Config {
             for (k, x) in v {
                 guard let app = NoteApp(rawValue: k.lowercased()), let s = x as? String else { continue }
                 c.appColors[app] = s
+            }
+        }
+        // "sweepDirections": {"slack": "left", "kakao": "right", ...}
+        if let v = j["sweepDirections"] as? [String: Any] {
+            for (k, x) in v {
+                guard let app = NoteApp(rawValue: k.lowercased()), let d = (x as? String)?.lowercased(),
+                      d == "left" || d == "right" else { continue }
+                c.sweepLeft[app] = (d == "left")
             }
         }
         if let v = num("bubbleSeconds") { c.bubbleSeconds = max(1, v) }
@@ -589,8 +608,9 @@ final class Sweep {
         let target: NSScreen = appWin.flatMap { r in sorted.first { $0.frame.contains(NSPoint(x: r.midX, y: r.midY)) } }
             ?? builtinScreen() ?? sorted.first!
         let ti = sorted.firstIndex(of: target) ?? 0
-        // 도착 모니터에서 더 먼 쪽 끝에서 출발한다 (지금 배치: 오른쪽 MSI → Dell → 왼쪽 노트북)
-        let movingLeft = (sorted.count - 1 - ti) >= ti
+        // 방향은 앱마다 정해져 있다(Slack 왼쪽, 카카오톡·Discord 오른쪽). 왼쪽으로 가면 오른쪽 끝 모니터에서,
+        // 오른쪽으로 가면 왼쪽 끝 모니터에서 출발해 앱 창까지 온다 (지금 배치: 왼쪽 노트북 · Dell · 오른쪽 MSI)
+        let movingLeft = cfg.sweepLeft[app] ?? app.defaultSweepLeft
         let path = movingLeft ? Array(sorted[ti...]) : Array(sorted[...ti])
         let startX = movingLeft ? path.map { $0.frame.maxX }.max()! : path.map { $0.frame.minX }.min()!
         // 앱 창 가운데까지 들어가 카드와 만난다 (창이 화면을 꽉 채워도 빛이 보이도록)

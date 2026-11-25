@@ -13,6 +13,11 @@
     "kakao": "#FEE500",
     "discord": "#9B6BFF"
   },
+  "sweepDirections": {
+    "slack": "left",
+    "kakao": "right",
+    "discord": "right"
+  },
   "bubbleSeconds": 7,
   "bubbleMax": 4,
   "bubbleOnMainScreen": true,
