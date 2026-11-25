@@ -8,13 +8,19 @@
   "pollInterval": 0.7,
   "sweepSeconds": 1.3,
   "holdSeconds": 2.8,
-  "sweepColor": "#FF3B6B",
+  "appColors": {
+    "slack": "#FFFFFF",
+    "kakao": "#FEE500",
+    "discord": "#9B6BFF"
+  },
   "bubbleSeconds": 7,
   "bubbleMax": 4,
   "bubbleOnMainScreen": true,
   "mainScreenBubbleOffset": 96,
   "dmTitleHeuristic": true,
-  "quietWhenSlackFrontmost": false,
+  "discordChannelHeuristic": true,
+  "kakaoGroupHeuristic": true,
+  "quietWhenAppFrontmost": false,
   "logBodyChars": 60,
   "cardSeconds": 15,
   "teamID": ""

@@ -1,14 +1,15 @@
-// SlackAlert — Slack 알림을 여러 모니터에 눈에 띄게 다시 보여 주는 메뉴 막대 앱
+// SlackAlert — Slack·카카오톡·Discord 알림을 여러 모니터에 눈에 띄게 다시 보여 주는 메뉴 막대 앱
 //
 // 동작:
-//   1. macOS 알림 기록(usernoted DB)에서 Slack(com.tinyspeck.slackmacgap) 알림만 주기적으로 읽는다.
+//   1. macOS 알림 기록(usernoted DB)에서 지켜보는 앱(NoteApp)의 알림만 주기적으로 읽는다.
 //   2. 알림을 분류한다.
-//      - 나를 @태그 / 1:1 DM  → 오른쪽 모니터에서 Slack 창까지 화면 가운데를 가로지르는 빛줄기 + 도착 카드
+//      - 나를 @태그 / 1:1 DM  → 먼 모니터에서 그 앱 창까지 화면 가운데를 가로지르는 빛줄기 + 도착 카드
 //      - 그 밖의 활동           → 모든 모니터 오른쪽 위에 버블
-//   3. 분류 근거는 ~/Library/Logs/SlackAlert.log 에 남겨 규칙을 다듬을 수 있게 한다.
+//      색은 앱마다 다르다 (Slack 흰색, 카카오톡 노란색, Discord 보라색 — 설정으로 바꿀 수 있다).
+//   3. 분류 근거와 알림 원본 필드는 ~/Library/Logs/SlackAlert.log 에 남겨 규칙을 다듬을 수 있게 한다.
 //
 // 설정: ~/.config/slack-alert/config.json (바뀌면 자동으로 다시 읽는다)
-// 시험: SlackAlert --demo mention|dm|activity
+// 시험: SlackAlert --demo [slack|kakao|discord-]mention|dm|activity
 
 import AppKit
 import QuartzCore
@@ -18,7 +19,65 @@ let home = NSHomeDirectory()
 let configPath = home + "/.config/slack-alert/config.json"
 let logPath = home + "/Library/Logs/SlackAlert.log"
 let notifDBPath = home + "/Library/Group Containers/group.com.apple.usernoted/db2/db"
-let slackBundleID = "com.tinyspeck.slackmacgap"
+
+// MARK: - 지켜보는 앱
+
+/// 알림을 다시 보여 줄 앱.
+/// 알림 DB 의 `app.identifier` 는 앱이 등록한 그대로 적히는데 소문자인 경우가 있다
+/// (실측: Discord 는 `com.hnc.discord`). 그래서 DB 비교는 늘 소문자로 하고,
+/// 앱을 띄우거나 아이콘을 읽을 때는 아래 정규 표기 번들 ID 를 쓴다.
+enum NoteApp: String, CaseIterable {
+    case slack, kakao, discord
+
+    var bundleID: String {
+        switch self {
+        case .slack: return "com.tinyspeck.slackmacgap"
+        case .kakao: return "com.kakao.KakaoTalkMac"
+        case .discord: return "com.hnc.Discord"
+        }
+    }
+
+    /// 사람에게 보여 줄 이름
+    var label: String {
+        switch self {
+        case .slack: return "Slack"
+        case .kakao: return "카카오톡"
+        case .discord: return "Discord"
+        }
+    }
+
+    /// 빛줄기·카드·버블 강조색 기본값
+    var defaultColor: String {
+        switch self {
+        case .slack: return "#FFFFFF"
+        case .kakao: return "#FEE500"
+        case .discord: return "#9B6BFF"
+        }
+    }
+
+    /// 1:1 대화를 가리키는 말 (카드 머리글)
+    var dmLabel: String {
+        switch self {
+        case .slack: return "개인 메시지 (DM)"
+        case .kakao: return "1:1 채팅"
+        case .discord: return "다이렉트 메시지 (DM)"
+        }
+    }
+
+    /// 카드 [확인] 버튼 문구
+    var confirmLabel: String {
+        switch self {
+        case .slack: return "확인 — 채널로 이동"
+        case .kakao: return "확인 — 카카오톡 열기"
+        case .discord: return "확인 — Discord 열기"
+        }
+    }
+
+    static func from(dbIdentifier id: String) -> NoteApp? {
+        let low = id.lowercased()
+        return allCases.first { $0.bundleID.lowercased() == low }
+    }
+}
 
 // MARK: - 로그
 
@@ -49,16 +108,24 @@ struct Config {
     var pollInterval = 0.7                // 알림 기록을 읽는 주기(초)
     var sweepSeconds = 1.3                // 빛줄기가 끝까지 가는 시간(초)
     var holdSeconds = 2.8                 // 도착 뒤 카드·테두리가 남아 있는 시간(초)
-    var sweepColor = "#FF3B6B"
+    // 앱별 강조색. 예전 설정 키 sweepColor 는 더 읽지 않는다 — 앱별 색을 덮어 버리기 때문이다.
+    var appColors: [NoteApp: String] = Dictionary(uniqueKeysWithValues: NoteApp.allCases.map { ($0, $0.defaultColor) })
     var bubbleSeconds = 7.0               // 버블이 떠 있는 시간(초)
     var bubbleMax = 4                     // 모니터마다 동시에 보일 버블 수
     var bubbleOnMainScreen = true         // 주 모니터(macOS 배너가 뜨는 곳)에도 버블을 띄울지
     var mainScreenBubbleOffset = 96.0     // 주 모니터에서는 macOS 배너 아래로 내린다
-    var dmTitleHeuristic = true           // 채널 ID 를 못 찾으면 제목 모양으로 1:1 DM 을 추정
-    var quietWhenSlackFrontmost = false   // true 면 Slack 을 보고 있을 때 띄우지 않음
+    var dmTitleHeuristic = true           // Slack: 채널 ID 를 못 찾으면 제목 모양으로 1:1 DM 을 추정
+    var discordChannelHeuristic = true    // Discord: 제목의 (#채널) 표시로 서버 채널을 가려냄
+    var kakaoGroupHeuristic = true        // 카카오톡: 본문 "보낸사람 : …"·제목 끝 "(사람 수)" 로 단톡방을 가려냄
+    var quietWhenAppFrontmost = false     // true 면 그 앱을 보고 있을 때 띄우지 않음
     var logBodyChars = 60                 // 로그에 남길 본문 글자 수(0 이면 안 남김)
     var cardSeconds = 15.0                // 태그·DM 카드([확인]·[닫기])가 남아 있는 시간(초)
     var teamID = ""                       // 비우면 Slack 로컬 설정(root-state.json)에서 찾는다
+
+    /// 앱 강조색 (설정값이 색으로 안 읽히면 기본색)
+    func color(for app: NoteApp) -> NSColor {
+        NSColor(hex: appColors[app] ?? app.defaultColor) ?? NSColor(hex: app.defaultColor) ?? .white
+    }
 
     static func load() -> Config {
         var c = Config()
@@ -70,13 +137,22 @@ struct Config {
         if let v = num("pollInterval") { c.pollInterval = max(0.3, v) }
         if let v = num("sweepSeconds") { c.sweepSeconds = max(0.3, v) }
         if let v = num("holdSeconds") { c.holdSeconds = max(0.5, v) }
-        if let v = j["sweepColor"] as? String { c.sweepColor = v }
+        if let v = j["appColors"] as? [String: Any] {
+            for (k, x) in v {
+                guard let app = NoteApp(rawValue: k.lowercased()), let s = x as? String else { continue }
+                c.appColors[app] = s
+            }
+        }
         if let v = num("bubbleSeconds") { c.bubbleSeconds = max(1, v) }
         if let v = num("bubbleMax") { c.bubbleMax = max(1, Int(v)) }
         if let v = j["bubbleOnMainScreen"] as? Bool { c.bubbleOnMainScreen = v }
         if let v = num("mainScreenBubbleOffset") { c.mainScreenBubbleOffset = v }
         if let v = j["dmTitleHeuristic"] as? Bool { c.dmTitleHeuristic = v }
-        if let v = j["quietWhenSlackFrontmost"] as? Bool { c.quietWhenSlackFrontmost = v }
+        if let v = j["discordChannelHeuristic"] as? Bool { c.discordChannelHeuristic = v }
+        if let v = j["kakaoGroupHeuristic"] as? Bool { c.kakaoGroupHeuristic = v }
+        // 예전 키(Slack 전용 이름)도 그대로 받아 준다
+        if let v = j["quietWhenSlackFrontmost"] as? Bool { c.quietWhenAppFrontmost = v }
+        if let v = j["quietWhenAppFrontmost"] as? Bool { c.quietWhenAppFrontmost = v }
         if let v = num("logBodyChars") { c.logBodyChars = max(0, Int(v)) }
         if let v = num("cardSeconds") { c.cardSeconds = max(3, v) }
         if let v = j["teamID"] as? String { c.teamID = v }
@@ -86,8 +162,9 @@ struct Config {
 
 // MARK: - 알림 기록 읽기
 
-struct SlackNote {
+struct AlertNote {
     var uuid: String
+    var app: NoteApp = .slack
     var title = ""
     var subtitle = ""
     var body = ""
@@ -103,7 +180,7 @@ final class Watcher {
     private var since = Date().timeIntervalSinceReferenceDate - 3
     private(set) var lastError: String?
 
-    func poll() -> [SlackNote] {
+    func poll() -> [AlertNote] {
         var db: OpaquePointer?
         let rc = sqlite3_open_v2(notifDBPath, &db, SQLITE_OPEN_READONLY, nil)
         defer { sqlite3_close(db) }
@@ -112,10 +189,13 @@ final class Watcher {
             return []
         }
         sqlite3_busy_timeout(db, 300)
+        // 식별자는 앱이 등록한 대소문자가 그대로 남으므로 lower() 로 맞춘다
+        let apps = NoteApp.allCases
+        let holes = apps.map { _ in "?" }.joined(separator: ", ")
         let sql = """
-        SELECT hex(r.uuid), r.data, COALESCE(r.delivered_date, r.request_date, 0) AS t
+        SELECT hex(r.uuid), r.data, COALESCE(r.delivered_date, r.request_date, 0) AS t, lower(a.identifier)
         FROM record r JOIN app a ON a.app_id = r.app_id
-        WHERE a.identifier = ? AND COALESCE(r.delivered_date, r.request_date, 0) >= ?
+        WHERE lower(a.identifier) IN (\(holes)) AND COALESCE(r.delivered_date, r.request_date, 0) >= ?
         ORDER BY t
         """
         var st: OpaquePointer?
@@ -125,10 +205,12 @@ final class Watcher {
         }
         defer { sqlite3_finalize(st) }
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        sqlite3_bind_text(st, 1, slackBundleID, -1, transient)
-        sqlite3_bind_double(st, 2, since)
+        for (i, a) in apps.enumerated() {
+            sqlite3_bind_text(st, Int32(i + 1), a.bundleID.lowercased(), -1, transient)
+        }
+        sqlite3_bind_double(st, Int32(apps.count + 1), since)
 
-        var out: [SlackNote] = []
+        var out: [AlertNote] = []
         var newest = since
         while true {
             let s = sqlite3_step(st)
@@ -143,9 +225,11 @@ final class Watcher {
             newest = max(newest, sqlite3_column_double(st, 2))
             if seen.contains(uuid) { continue }
             remember(uuid)
+            let ident = sqlite3_column_text(st, 3).map { String(cString: $0) } ?? ""
+            guard let app = NoteApp.from(dbIdentifier: ident) else { continue }
             guard let blob = sqlite3_column_blob(st, 1) else { continue }
             let data = Data(bytes: blob, count: Int(sqlite3_column_bytes(st, 1)))
-            if let n = Watcher.parse(uuid: uuid, data: data) { out.append(n) }
+            if let n = Watcher.parse(uuid: uuid, app: app, data: data) { out.append(n) }
         }
         lastError = nil
         // 늦게 기록되는 알림을 놓치지 않도록 2분 여유를 둔다 (중복은 uuid 로 거른다)
@@ -162,10 +246,10 @@ final class Watcher {
         }
     }
 
-    static func parse(uuid: String, data: Data) -> SlackNote? {
+    static func parse(uuid: String, app: NoteApp, data: Data) -> AlertNote? {
         guard let root = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] else { return nil }
         let req = root["req"] as? [String: Any] ?? [:]
-        var n = SlackNote(uuid: uuid)
+        var n = AlertNote(uuid: uuid, app: app)
         n.title = req["titl"] as? String ?? ""
         n.subtitle = req["subt"] as? String ?? ""
         n.body = req["body"] as? String ?? ""
@@ -208,15 +292,27 @@ func slackChannelID(in s: String) -> String? {
     return String(cleaned[r])
 }
 
-func classify(_ n: SlackNote, _ cfg: Config) -> (Kind, String) {
+func classify(_ n: AlertNote, _ cfg: Config) -> (Kind, String) {
     let text = [n.title, n.subtitle, n.body].joined(separator: "\n").lowercased()
+    // 내 이름·내 ID 가 보이면 앱과 무관하게 태그로 본다.
     // 사용자 ID 는 제목·부제·본문에서만 찾는다 (식별자 쪽에는 받는 사람으로 늘 들어 있을 수 있다)
     for id in cfg.myUserIDs where !id.isEmpty {
         if text.contains(id.lowercased()) { return (.mention, "본문에 \(id)") }
     }
     for name in cfg.myNames where !name.isEmpty {
-        if text.contains("@" + name.lowercased()) { return (.mention, "본문에 @\(name)") }
+        let low = name.lowercased()
+        if text.contains("@" + low) { return (.mention, "본문에 @\(name)") }
+        // Discord·카카오톡은 멘션을 꼭 @ 로 적지 않으므로 이름만 있어도 태그로 본다
+        if n.app != .slack && text.contains(low) { return (.mention, "본문에 내 이름 '\(name)'") }
     }
+    switch n.app {
+    case .slack: return classifySlack(n, cfg)
+    case .discord: return classifyDiscord(n, cfg)
+    case .kakao: return classifyKakao(n, cfg)
+    }
+}
+
+func classifySlack(_ n: AlertNote, _ cfg: Config) -> (Kind, String) {
     let ids = ([n.iden, n.thread] + Array(n.extra.values)).joined(separator: " ")
     if let ch = slackChannelID(in: ids) {
         return ch.hasPrefix("D") ? (.dm, "채널 ID \(ch)") : (.activity, "채널 ID \(ch)")
@@ -233,15 +329,66 @@ func classify(_ n: SlackNote, _ cfg: Config) -> (Kind, String) {
     return (.activity, "기본")
 }
 
+/// Discord: 서버 채널 메시지는 버블, DM·그룹 DM 은 빛줄기.
+/// 근거(추측): Discord 데스크톱은 서버 채널 알림 제목을 "보낸사람 (#채널, 서버)" 꼴로 만들고
+/// DM 은 보낸 사람 이름만 넣는다. 실제 알림 샘플을 아직 못 봤으므로 제목의 채널 표시(#)만 본다.
+/// 로그에 제목·부제·본문·원본 필드가 다 남으니 형식이 다르면 그걸 보고 고치면 된다.
+func classifyDiscord(_ n: AlertNote, _ cfg: Config) -> (Kind, String) {
+    guard cfg.discordChannelHeuristic else { return (.dm, "Discord 추정 끔 → 모두 DM 취급") }
+    let head = n.title + " " + n.subtitle
+    if head.contains("(#") { return (.activity, "제목에 서버 채널 표시 '(#'") }
+    if n.title.hasPrefix("#") { return (.activity, "제목이 '#' 로 시작(채널)") }
+    // @everyone·@here 는 나를 부른 것이 아니라 공지라 버블로 둔다
+    let low = n.body.lowercased()
+    if low.contains("@everyone") || low.contains("@here") { return (.activity, "본문에 @everyone/@here") }
+    return (.dm, "제목에 채널 표시 없음 → DM 추정")
+}
+
+/// 카카오톡: 1:1 채팅은 빛줄기, 단톡방은 버블.
+/// 근거(실측): 카카오톡 맥 앱의 알림 생성 선택자
+/// `-[RFNotificationManager requestNotificationWithTitle:message:soundName:contentImage:imageUrl:identifier:userInfo:timeInterval:]`
+/// 에는 부제 인자가 없다 — 즉 제목과 본문만 온다. 그래서 부제로는 가릴 수 없다.
+/// 근거(추측): 단톡방은 제목이 방 이름이고 본문이 "보낸사람 : 내용" 꼴로 오거나
+/// 제목 끝에 사람 수가 "(5)" 처럼 붙는다. 둘 중 하나가 보이면 단톡방으로 본다.
+func classifyKakao(_ n: AlertNote, _ cfg: Config) -> (Kind, String) {
+    guard cfg.kakaoGroupHeuristic else { return (.dm, "카카오톡 추정 끔 → 모두 1:1 취급") }
+    if n.title.range(of: "\\(\\s*[0-9]+\\s*\\)\\s*$", options: .regularExpression) != nil {
+        return (.activity, "제목 끝에 사람 수 → 단톡방 추정")
+    }
+    // "홍길동 : 안녕하세요" — 콜론 앞이 이름 길이이고 뒤에 공백이 있을 때만 (시각 "11:30" 은 걸리지 않는다)
+    if n.body.range(of: "^[^\\n:]{1,20}\\s:\\s", options: .regularExpression) != nil {
+        return (.activity, "본문이 '보낸사람 : …' 꼴 → 단톡방 추정")
+    }
+    return (.dm, "제목·본문에 단톡방 표시 없음 → 1:1 추정")
+}
+
 // MARK: - 채널로 이동
 
 /// [확인]을 누르면 갈 곳
-struct SlackTarget {
-    var channelID: String?    // 알림 식별자에서 찾은 채널 ID
-    var switchName: String    // 채널 ID 가 없을 때 빠른 전환(⌘K)에 입력할 이름
+struct AlertTarget {
+    var app: NoteApp
+    var channelID: String?    // Slack: 알림 식별자에서 찾은 채널 ID
+    var switchName: String    // Slack: 채널 ID 가 없을 때 빠른 전환(⌘K)에 입력할 이름
+    var url: URL?             // 알림 안에 바로 열 수 있는 주소가 있을 때 (Discord 등)
 }
 
-func target(for n: SlackNote, kind: Kind) -> SlackTarget {
+/// 알림 원본 필드에서 바로 열 수 있는 주소를 찾는다 (Discord 가 채널 주소를 넣어 주는 경우)
+func deepLink(in n: AlertNote) -> URL? {
+    let prefixes: [String]
+    switch n.app {
+    case .discord: prefixes = ["discord://", "https://discord.com/channels/", "https://discordapp.com/channels/"]
+    case .kakao: prefixes = ["kakaotalk://"]
+    case .slack: prefixes = []          // Slack 은 채널 ID 로 주소를 직접 만든다
+    }
+    guard !prefixes.isEmpty else { return nil }
+    for v in ([n.iden, n.thread] + Array(n.extra.values)) {
+        let s = v.trimmingCharacters(in: .whitespacesAndNewlines)
+        if prefixes.contains(where: { s.hasPrefix($0) }), let u = URL(string: s) { return u }
+    }
+    return nil
+}
+
+func target(for n: AlertNote, kind: Kind) -> AlertTarget {
     let ids = ([n.iden, n.thread] + Array(n.extra.values)).joined(separator: " ")
     let head = n.title + " " + n.subtitle
     var name = n.title
@@ -250,7 +397,10 @@ func target(for n: SlackNote, kind: Kind) -> SlackTarget {
     } else if kind == .dm || n.title.contains(",") {
         name = n.title                               // DM·단체 DM 은 보낸 사람 이름
     }
-    return SlackTarget(channelID: slackChannelID(in: ids), switchName: name)
+    return AlertTarget(app: n.app,
+                       channelID: n.app == .slack ? slackChannelID(in: ids) : nil,
+                       switchName: name,
+                       url: deepLink(in: n))
 }
 
 func detectTeamID() -> String? {
@@ -280,9 +430,22 @@ func typeText(_ s: String) {
     }
 }
 
-/// 알림이 가리키는 채널(또는 DM)을 Slack 에서 연다
+/// 알림이 가리키는 대화를 해당 앱에서 연다
 @MainActor
-func openInSlack(_ t: SlackTarget, cfg: Config) {
+func openTarget(_ t: AlertTarget, cfg: Config) {
+    // 알림 안에 바로 열 수 있는 주소가 있으면 그것부터 쓴다
+    if let url = t.url {
+        log("이동: \(url.absoluteString)")
+        NSWorkspace.shared.open(url)
+        return
+    }
+    guard t.app == .slack else {
+        // 카카오톡·Discord 는 특정 대화를 가리키는 공개 주소가 없어 앱만 앞으로 가져온다
+        // (창을 닫아 두었으면 다시 띄운다)
+        log("이동: \(t.app.label) 을(를) 앞으로 가져옴 (\(t.switchName))")
+        activateApp(t.app)
+        return
+    }
     let team = cfg.teamID.isEmpty ? (detectTeamID() ?? "") : cfg.teamID
     if let ch = t.channelID, !team.isEmpty,
        let url = URL(string: "slack://channel?team=\(team)&id=\(ch)") {
@@ -290,7 +453,7 @@ func openInSlack(_ t: SlackTarget, cfg: Config) {
         NSWorkspace.shared.open(url)
         return
     }
-    activateSlack()
+    activateApp(.slack)
     guard !t.switchName.isEmpty else { return }
     // 채널 ID 를 모르면 빠른 전환(⌘K)으로 이름을 입력한다 — 손쉬운 사용 권한 필요
     let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
@@ -318,6 +481,18 @@ extension NSColor {
         self.init(srgbRed: CGFloat((v >> 16) & 0xff) / 255, green: CGFloat((v >> 8) & 0xff) / 255,
                   blue: CGFloat(v & 0xff) / 255, alpha: 1)
     }
+
+    /// 밝은 색인지 (상대 휘도 기준). 흰색 강조색은 밝은 배경에서 묻힌다.
+    var isLight: Bool {
+        guard let c = usingColorSpace(.sRGB) else { return false }
+        return 0.2126 * c.redComponent + 0.7152 * c.greenComponent + 0.0722 * c.blueComponent > 0.62
+    }
+
+    /// 밝은 강조색일 때 형태가 묻히지 않게 둘러 줄 어두운 테두리색. 어두운 색이면 필요 없다(nil).
+    var outlineColor: NSColor? { isLight ? NSColor.black.withAlphaComponent(0.55) : nil }
+
+    /// 이 색을 배경으로 깔았을 때 읽히는 글자색
+    var readableText: NSColor { isLight ? .black : .white }
 }
 
 func builtinScreen() -> NSScreen? {
@@ -327,10 +502,10 @@ func builtinScreen() -> NSScreen? {
     }
 }
 
-/// 지금 화면에 보이는 Slack 창 중 가장 큰 것의 위치(AppKit 전역 좌표, 원점 왼쪽 아래).
+/// 지금 화면에 보이는 그 앱 창 중 가장 큰 것의 위치(AppKit 전역 좌표, 원점 왼쪽 아래).
 /// 창 위치·크기만 읽으므로 화면 기록 권한은 필요 없다.
-func slackWindowRect() -> NSRect? {
-    let pids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: slackBundleID).map { $0.processIdentifier })
+func appWindowRect(_ app: NoteApp) -> NSRect? {
+    let pids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).map { $0.processIdentifier })
     guard !pids.isEmpty,
           let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
     else { return nil }
@@ -348,16 +523,21 @@ func slackWindowRect() -> NSRect? {
     return NSRect(x: r.minX, y: primary.frame.height - r.maxY, width: r.width, height: r.height)
 }
 
-func activateSlack() {
-    if let app = NSRunningApplication.runningApplications(withBundleIdentifier: slackBundleID).first {
+/// 그 앱을 앞으로 가져온다. 떠 있지 않으면(창을 닫아 두었으면) 다시 띄운다.
+func activateApp(_ which: NoteApp) {
+    if let app = NSRunningApplication.runningApplications(withBundleIdentifier: which.bundleID).first {
         app.activate()
-    } else if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: slackBundleID) {
-        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+    } else if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: which.bundleID) {
+        let conf = NSWorkspace.OpenConfiguration()
+        conf.activates = true
+        NSWorkspace.shared.openApplication(at: url, configuration: conf)
+    } else {
+        log("이동 실패: \(which.label)(\(which.bundleID)) 을(를) 찾지 못함")
     }
 }
 
-func slackIcon() -> NSImage {
-    if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: slackBundleID) {
+func appIcon(_ which: NoteApp) -> NSImage {
+    if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: which.bundleID) {
         return NSWorkspace.shared.icon(forFile: url.path)
     }
     return NSImage(systemSymbolName: "bubble.left.fill", accessibilityDescription: nil) ?? NSImage()
@@ -401,7 +581,8 @@ final class Sweep {
 
     private var card: NSPanel?
 
-    func run(kind: Kind, title: String, subtitle: String, body: String, cfg: Config, onConfirm: @escaping () -> Void) {
+    func run(app: NoteApp, kind: Kind, title: String, subtitle: String, body: String, cfg: Config,
+             onConfirm: @escaping () -> Void) {
         tearDown()
         closeCard()
         generation += 1
@@ -409,20 +590,20 @@ final class Sweep {
         let screens = NSScreen.screens
         guard !screens.isEmpty else { return }
 
-        // 도착점: 보이는 Slack 창. 없으면 노트북 화면 가운데.
-        let slack = slackWindowRect()
+        // 도착점: 보이는 그 앱의 창. 없으면 노트북 화면 가운데.
+        let appWin = appWindowRect(app)
         let sorted = screens.sorted { $0.frame.minX < $1.frame.minX }
-        let target: NSScreen = slack.flatMap { r in sorted.first { $0.frame.contains(NSPoint(x: r.midX, y: r.midY)) } }
+        let target: NSScreen = appWin.flatMap { r in sorted.first { $0.frame.contains(NSPoint(x: r.midX, y: r.midY)) } }
             ?? builtinScreen() ?? sorted.first!
         let ti = sorted.firstIndex(of: target) ?? 0
         // 도착 모니터에서 더 먼 쪽 끝에서 출발한다 (지금 배치: 오른쪽 MSI → Dell → 왼쪽 노트북)
         let movingLeft = (sorted.count - 1 - ti) >= ti
         let path = movingLeft ? Array(sorted[ti...]) : Array(sorted[...ti])
         let startX = movingLeft ? path.map { $0.frame.maxX }.max()! : path.map { $0.frame.minX }.min()!
-        // Slack 창 가운데까지 들어가 카드와 만난다 (창이 화면을 꽉 채워도 빛이 보이도록)
-        let endX: CGFloat = slack?.midX ?? target.frame.midX
+        // 앱 창 가운데까지 들어가 카드와 만난다 (창이 화면을 꽉 채워도 빛이 보이도록)
+        let endX: CGFloat = appWin?.midX ?? target.frame.midX
 
-        let color = NSColor(hex: cfg.sweepColor) ?? .systemPink
+        let color = cfg.color(for: app)
         let dur = cfg.sweepSeconds
         let hold = cfg.holdSeconds
 
@@ -444,21 +625,21 @@ final class Sweep {
                 // 모든 창이 같은 전역 출발·도착점과 같은 타이밍을 쓰므로 모니터 사이에서 빛이 이어져 보인다
                 let fromX = startX - s.frame.minX
                 let toX = endX - s.frame.minX
-                let y: CGFloat = (s == target && slack != nil) ? slack!.midY - s.frame.minY : s.frame.height / 2
+                let y: CGFloat = (s == target && appWin != nil) ? appWin!.midY - s.frame.minY : s.frame.height / 2
                 self.addTrail(to: root, width: s.frame.width, y: y, fromX: fromX, toX: toX, movingLeft: movingLeft,
                               color: color, t0: t0, dur: dur, hold: hold)
                 self.addComet(to: root, y: y, fromX: fromX, toX: toX, movingLeft: movingLeft, color: color, t0: t0, dur: dur)
                 if s == target {
-                    let local = slack.map { NSRect(x: $0.minX - s.frame.minX, y: $0.minY - s.frame.minY,
-                                                   width: $0.width, height: $0.height) }
+                    let local = appWin.map { NSRect(x: $0.minX - s.frame.minX, y: $0.minY - s.frame.minY,
+                                                    width: $0.width, height: $0.height) }
                     if let r = local {
                         // 창이 화면을 꽉 채우면 테두리가 화면 밖으로 나가므로 화면 안쪽으로 맞춘다
                         let screenBox = NSRect(origin: .zero, size: s.frame.size).insetBy(dx: 8, dy: 8)
                         let ring = r.insetBy(dx: -5, dy: -5).intersection(screenBox)
                         if !ring.isEmpty { self.addRing(to: root, rect: ring, color: color, t0: t0 + dur - 0.1, hold: hold) }
                     }
-                    let center = slack.map { NSPoint(x: $0.midX, y: $0.midY) } ?? NSPoint(x: s.frame.midX, y: s.frame.midY)
-                    self.showCard(center: center, kind: kind, title: title, subtitle: subtitle, body: body,
+                    let center = appWin.map { NSPoint(x: $0.midX, y: $0.midY) } ?? NSPoint(x: s.frame.midX, y: s.frame.midY)
+                    self.showCard(center: center, app: app, kind: kind, title: title, subtitle: subtitle, body: body,
                                   color: color, delay: 0.05 + dur - 0.15, seconds: cfg.cardSeconds, gen: gen,
                                   onConfirm: onConfirm)
                 }
@@ -476,7 +657,7 @@ final class Sweep {
     }
 
     private func timing() -> CAMediaTimingFunction {
-        // 처음엔 빠르게, Slack 에 다가가며 감속
+        // 처음엔 빠르게, 도착 창에 다가가며 감속
         CAMediaTimingFunction(controlPoints: 0.35, 0.0, 0.15, 1.0)
     }
 
@@ -503,10 +684,12 @@ final class Sweep {
         return a
     }
 
-    /// 빛의 머리: 흰 점 + 색 꼬리
+    /// 빛의 머리: 밝은 점 + 색 꼬리.
+    /// 강조색이 흰색처럼 밝으면 밝은 배경에서 형태가 묻히므로 어두운 테두리를 둘러 준다.
     private func addComet(to root: CALayer, y: CGFloat, fromX: CGFloat, toX: CGFloat, movingLeft: Bool,
                           color: NSColor, t0: CFTimeInterval, dur: Double) {
         let tailW: CGFloat = 620, h: CGFloat = 12
+        let outline = color.outlineColor
         let box = CALayer()
         box.bounds = CGRect(x: 0, y: 0, width: tailW, height: 40)
         box.anchorPoint = CGPoint(x: movingLeft ? 0 : 1, y: 0.5)
@@ -516,27 +699,37 @@ final class Sweep {
         tail.frame = CGRect(x: 0, y: (40 - h) / 2, width: tailW, height: h)
         tail.cornerRadius = h / 2
         let c = color.cgColor, clear = color.withAlphaComponent(0).cgColor
-        tail.colors = movingLeft ? [NSColor.white.cgColor, c, clear] : [clear, c, NSColor.white.cgColor]
+        // 밝은 강조색이면 머리 쪽을 흰색으로 더 밝힐 수 없으니 색 그대로 쓴다
+        let hot = color.isLight ? c : NSColor.white.cgColor
+        tail.colors = movingLeft ? [hot, c, clear] : [clear, c, hot]
         tail.locations = movingLeft ? [0, 0.12, 1] : [0, 0.88, 1]
         tail.startPoint = CGPoint(x: 0, y: 0.5)
         tail.endPoint = CGPoint(x: 1, y: 0.5)
-        tail.shadowColor = c
+        tail.shadowColor = outline?.cgColor ?? c
         tail.shadowOpacity = 1
         tail.shadowRadius = 22
         tail.shadowOffset = .zero
         tail.shadowPath = CGPath(roundedRect: tail.bounds, cornerWidth: h / 2, cornerHeight: h / 2, transform: nil)
+        if let o = outline {
+            tail.borderWidth = 1
+            tail.borderColor = o.cgColor
+        }
         box.addSublayer(tail)
 
         let head = CALayer()
         let d: CGFloat = 30
         head.frame = CGRect(x: movingLeft ? -d / 2 : tailW - d / 2, y: 20 - d / 2, width: d, height: d)
         head.cornerRadius = d / 2
-        head.backgroundColor = NSColor.white.cgColor
-        head.shadowColor = c
+        head.backgroundColor = color.isLight ? c : NSColor.white.cgColor
+        head.shadowColor = outline?.cgColor ?? c
         head.shadowOpacity = 1
         head.shadowRadius = 26
         head.shadowOffset = .zero
         head.shadowPath = CGPath(ellipseIn: head.bounds, transform: nil)
+        if let o = outline {
+            head.borderWidth = 2
+            head.borderColor = o.cgColor
+        }
         box.addSublayer(head)
 
         box.opacity = 0
@@ -567,6 +760,7 @@ final class Sweep {
             layer.add(fade(from: 1, to: 0, at: t0 + dur + hold * 0.45, dur: 0.9), forKey: "fade")
             root.addSublayer(layer)
         }
+        let outline = color.outlineColor
         let glowH: CGFloat = 110
         let glow = CAGradientLayer()
         glow.frame = CGRect(x: 0, y: y - glowH / 2, width: width, height: glowH)
@@ -576,10 +770,19 @@ final class Sweep {
         glow.endPoint = CGPoint(x: 0.5, y: 1)
         masked(glow, height: glowH)
 
+        // 밝은 강조색이면 지나간 선 뒤에 어두운 띠를 깔아 밝은 배경에서도 선이 보이게 한다
+        if let o = outline {
+            let shade = CALayer()
+            shade.frame = CGRect(x: 0, y: y - 5, width: width, height: 10)
+            shade.backgroundColor = o.cgColor
+            shade.cornerRadius = 5
+            masked(shade, height: 10)
+        }
+
         let line = CALayer()
         line.frame = CGRect(x: 0, y: y - 2, width: width, height: 4)
         line.backgroundColor = color.withAlphaComponent(0.75).cgColor
-        line.shadowColor = color.cgColor
+        line.shadowColor = outline?.cgColor ?? color.cgColor
         line.shadowOpacity = 1
         line.shadowRadius = 10
         line.shadowOffset = .zero
@@ -587,15 +790,34 @@ final class Sweep {
         masked(line, height: 4)
     }
 
-    /// Slack 창 테두리 깜빡임
+    /// 도착 앱 창의 테두리 깜빡임
     private func addRing(to root: CALayer, rect: NSRect, color: NSColor, t0: CFTimeInterval, hold: Double) {
+        // 밝은 강조색이면 밑에 더 굵은 어두운 테두리를 깔아 밝은 창에서도 보이게 한다
+        if let o = color.outlineColor {
+            let back = CAShapeLayer()
+            back.frame = root.bounds
+            back.path = CGPath(roundedRect: rect, cornerWidth: 14, cornerHeight: 14, transform: nil)
+            back.fillColor = nil
+            back.strokeColor = o.cgColor
+            back.lineWidth = 11
+            back.opacity = 0
+            root.addSublayer(back)
+            let ba = CAKeyframeAnimation(keyPath: "opacity")
+            ba.values = [0, 1, 0.25, 1, 0.25, 1, 1, 0]
+            ba.keyTimes = [0, 0.08, 0.2, 0.32, 0.44, 0.56, 0.8, 1]
+            ba.beginTime = t0
+            ba.duration = hold + 0.6
+            ba.fillMode = .both
+            ba.isRemovedOnCompletion = false
+            back.add(ba, forKey: "pulse")
+        }
         let ring = CAShapeLayer()
         ring.frame = root.bounds
         ring.path = CGPath(roundedRect: rect, cornerWidth: 14, cornerHeight: 14, transform: nil)
         ring.fillColor = nil
         ring.strokeColor = color.cgColor
         ring.lineWidth = 6
-        ring.shadowColor = color.cgColor
+        ring.shadowColor = color.outlineColor?.cgColor ?? color.cgColor
         ring.shadowOpacity = 1
         ring.shadowRadius = 16
         ring.shadowOffset = .zero
@@ -618,8 +840,8 @@ final class Sweep {
                                              completionHandler: { p.orderOut(nil); p.close() })
     }
 
-    /// 도착 지점 카드: 누가, 무엇을 + [닫기] [확인 — 이동]. 클릭할 수 있게 별도 패널로 띄운다.
-    private func showCard(center: NSPoint, kind: Kind, title: String, subtitle: String, body: String,
+    /// 도착 지점 카드: 어느 앱에서 누가, 무엇을 + [닫기] [확인 — 이동]. 클릭할 수 있게 별도 패널로 띄운다.
+    private func showCard(center: NSPoint, app: NoteApp, kind: Kind, title: String, subtitle: String, body: String,
                           color: NSColor, delay: Double, seconds: Double, gen: Int, onConfirm: @escaping () -> Void) {
         let w: CGFloat = 480, h: CGFloat = 186
         let panel = makePanel(NSRect(x: center.x - w / 2, y: center.y - h / 2, width: w, height: h), level: .screenSaver)
@@ -642,9 +864,15 @@ final class Sweep {
         stripe.layer?.backgroundColor = color.cgColor
         card.addSubview(stripe)
 
-        let tag = kind == .dm ? "✉️  개인 메시지 (DM)" : "@  나를 태그함"
+        // 어느 앱의 알림인지 아이콘으로 바로 알 수 있게 한다
+        let iconSize: CGFloat = 22
+        let icon = NSImageView(frame: NSRect(x: 24, y: h - 37, width: iconSize, height: iconSize))
+        icon.image = appIcon(app)
+        card.addSubview(icon)
+
+        let tag = (kind == .dm ? "✉️  " + app.dmLabel : "@  나를 태그함") + "  ·  " + app.label
         let head = label(tag, size: 14, weight: .bold, color: color)
-        head.frame = NSRect(x: 26, y: h - 36, width: w - 44, height: 20)
+        head.frame = NSRect(x: 24 + iconSize + 8, y: h - 36, width: w - 44 - iconSize - 8, height: 20)
         card.addSubview(head)
         let who = label(subtitle.isEmpty ? title : "\(title)  ·  \(subtitle)", size: 21, weight: .semibold)
         who.frame = NSRect(x: 26, y: h - 70, width: w - 44, height: 28)
@@ -653,7 +881,7 @@ final class Sweep {
         msg.frame = NSRect(x: 26, y: 58, width: w - 44, height: 44)
         card.addSubview(msg)
 
-        let confirm = PillButton("확인 — 채널로 이동", color: color, filled: true,
+        let confirm = PillButton(app.confirmLabel, color: color, filled: true,
                                  frame: NSRect(x: w - 18 - 170, y: 14, width: 170, height: 32)) { [weak self] in
             self?.closeCard()
             onConfirm()
@@ -706,7 +934,8 @@ final class PillButton: ClickView {
         wantsLayer = true
         layer?.cornerRadius = frame.height / 2
         layer?.backgroundColor = filled ? color.cgColor : NSColor.white.withAlphaComponent(0.14).cgColor
-        let t = label(title, size: 13, weight: .semibold, color: filled ? .white : .labelColor)
+        // 노란색·흰색처럼 밝은 강조색 위에서는 흰 글자가 안 보이므로 글자색을 뒤집는다
+        let t = label(title, size: 13, weight: .semibold, color: filled ? color.readableText : .labelColor)
         t.alignment = .center
         t.frame = NSRect(x: 4, y: (frame.height - 18) / 2, width: frame.width - 8, height: 18)
         addSubview(t)
@@ -739,12 +968,13 @@ final class BubbleCenter {
     private let gap: CGFloat = 10
     private let margin: CGFloat = 14
 
-    func show(title: String, subtitle: String, body: String, cfg: Config, onConfirm: @escaping () -> Void) {
+    func show(app: NoteApp, title: String, subtitle: String, body: String, cfg: Config, onConfirm: @escaping () -> Void) {
         let b = Bubble()
         let screens = NSScreen.screens.filter { cfg.bubbleOnMainScreen || $0 != NSScreen.screens.first }
         for s in screens {
-            // 버블 아무 곳이나 [확인]을 누르면 그 채널로 이동하고, 모든 모니터의 같은 버블을 닫는다
-            let p = makeBubble(title: title, subtitle: subtitle, body: body) { [weak self, weak b] in
+            // 버블 아무 곳이나 [확인]을 누르면 그 대화로 이동하고, 모든 모니터의 같은 버블을 닫는다
+            let p = makeBubble(app: app, color: cfg.color(for: app),
+                               title: title, subtitle: subtitle, body: body) { [weak self, weak b] in
                 onConfirm()
                 if let self, let b { self.dismiss(b) }
             }
@@ -809,7 +1039,8 @@ final class BubbleCenter {
         layout(cfg: lastCfg, newest: nil)
     }
 
-    private func makeBubble(title: String, subtitle: String, body: String, onClick: @escaping () -> Void) -> NSPanel {
+    private func makeBubble(app: NoteApp, color: NSColor, title: String, subtitle: String, body: String,
+                            onClick: @escaping () -> Void) -> NSPanel {
         let p = makePanel(NSRect(origin: .zero, size: size), level: .statusBar)
         let root = ClickView(frame: NSRect(origin: .zero, size: size))
         root.onClick = onClick
@@ -820,10 +1051,18 @@ final class BubbleCenter {
         fx.wantsLayer = true
         fx.layer?.cornerRadius = 16
         fx.layer?.masksToBounds = true
+        fx.layer?.borderWidth = 1.5
+        fx.layer?.borderColor = color.withAlphaComponent(0.65).cgColor
         root.addSubview(fx)
 
+        // 왼쪽 세로 줄무늬로 어느 앱인지 색으로 알린다
+        let stripe = NSView(frame: NSRect(x: 0, y: 0, width: 5, height: size.height))
+        stripe.wantsLayer = true
+        stripe.layer?.backgroundColor = color.cgColor
+        fx.addSubview(stripe)
+
         let icon = NSImageView(frame: NSRect(x: 14, y: (size.height - 38) / 2, width: 38, height: 38))
-        icon.image = slackIcon()
+        icon.image = appIcon(app)
         fx.addSubview(icon)
         let x: CGFloat = 64, btnW: CGFloat = 52, w = size.width - x - 14 - btnW - 8
         let t = label(subtitle.isEmpty ? title : "\(title)  ·  \(subtitle)", size: 13, weight: .semibold)
@@ -832,7 +1071,7 @@ final class BubbleCenter {
         let m = label(body, size: 12, weight: .regular, color: .secondaryLabelColor, lines: 2)
         m.frame = NSRect(x: x, y: 12, width: w, height: 36)
         fx.addSubview(m)
-        let ok = PillButton("확인", color: .controlAccentColor, filled: true,
+        let ok = PillButton("확인", color: color, filled: true,
                             frame: NSRect(x: size.width - 14 - btnW, y: (size.height - 28) / 2, width: btnW, height: 28),
                             action: onClick)
         fx.addSubview(ok)
@@ -874,7 +1113,7 @@ final class App: NSObject, NSApplicationDelegate {
         }
         setupMenu()
         cfgStamp = configStamp()
-        log("시작 — 내 이름: \(cfg.myNames), 모니터 \(NSScreen.screens.count)개")
+        log("시작 — 지켜보는 앱: \(watchedLabel), 내 이름: \(cfg.myNames), 모니터 \(NSScreen.screens.count)개")
         timer = Timer.scheduledTimer(withTimeInterval: cfg.pollInterval, repeats: true) { _ in
             MainActor.assumeIsolated { self.tick() }
         }
@@ -906,58 +1145,78 @@ final class App: NSObject, NSApplicationDelegate {
             return
         }
         lastLoggedError = nil
-        setState(paused ? "일시정지 중" : "감시 중", symbol: paused ? "bell.slash" : "bell.badge")
+        setState(paused ? "일시정지 중" : "감시 중 — " + watchedLabel, symbol: paused ? "bell.slash" : "bell.badge")
         for n in notes { handle(n) }
     }
 
-    private func handle(_ n: SlackNote) {
+    private func handle(_ n: AlertNote) {
         let (kind, why) = classify(n, cfg)
         let bodyLog = cfg.logBodyChars > 0 ? String(n.body.prefix(cfg.logBodyChars)) : "(생략)"
+        // 원본 필드를 그대로 남긴다 — 카카오톡·Discord 분류 규칙을 나중에 실제 알림으로 맞추기 위해
         let extra = n.extra.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: " ")
-        log("[\(kind.rawValue)] \(why) | 제목=\(n.title) | 부제=\(n.subtitle) | 본문=\(bodyLog) | \(extra)")
+        log("[\(n.app.label)/\(kind.rawValue)] \(why) | 제목=\(n.title) | 부제=\(n.subtitle) | 본문=\(bodyLog) | \(extra)")
         if paused { return }
-        if cfg.quietWhenSlackFrontmost,
-           NSWorkspace.shared.frontmostApplication?.bundleIdentifier == slackBundleID {
-            log("  → Slack 을 보고 있어 띄우지 않음")
+        if cfg.quietWhenAppFrontmost,
+           NSWorkspace.shared.frontmostApplication?.bundleIdentifier?.lowercased() == n.app.bundleID.lowercased() {
+            log("  → \(n.app.label) 을(를) 보고 있어 띄우지 않음")
             return
         }
         present(kind: kind, note: n, demo: false)
     }
 
-    private func present(kind: Kind, note n: SlackNote, demo: Bool) {
+    private func present(kind: Kind, note n: AlertNote, demo: Bool) {
         let t = target(for: n, kind: kind)
         let go: () -> Void = { [weak self] in
             guard let self else { return }
             if demo {
-                // 시험 알림의 채널은 실제로 없으니 Slack 만 앞으로 가져온다
-                log("시험 [확인] — 실제라면 이동: 채널ID=\(t.channelID ?? "없음"), 이름=\(t.switchName)")
-                activateSlack()
+                // 시험 알림의 대화는 실제로 없으니 그 앱만 앞으로 가져온다
+                log("시험 [확인] — 실제라면 이동: 앱=\(n.app.label), 채널ID=\(t.channelID ?? "없음"), 이름=\(t.switchName)")
+                activateApp(n.app)
             } else {
-                openInSlack(t, cfg: self.cfg)
+                openTarget(t, cfg: self.cfg)
             }
         }
         switch kind {
         case .mention, .dm:
-            sweep.run(kind: kind, title: n.title, subtitle: n.subtitle, body: n.body, cfg: cfg, onConfirm: go)
+            sweep.run(app: n.app, kind: kind, title: n.title, subtitle: n.subtitle, body: n.body, cfg: cfg, onConfirm: go)
         case .activity:
-            bubbles.show(title: n.title, subtitle: n.subtitle, body: n.body, cfg: cfg, onConfirm: go)
+            bubbles.show(app: n.app, title: n.title, subtitle: n.subtitle, body: n.body, cfg: cfg, onConfirm: go)
         }
     }
 
+    /// 시험: "mention"·"dm"·"activity" 앞에 앱 이름을 붙일 수 있다 (예: "kakao-dm", "discord-activity")
     private func runDemo(_ what: String) {
-        func note(_ title: String, _ subtitle: String, _ body: String) -> SlackNote {
-            SlackNote(uuid: UUID().uuidString, title: title, subtitle: subtitle, body: body)
+        var app = NoteApp.slack
+        var what = what
+        for a in NoteApp.allCases where what.hasPrefix(a.rawValue + "-") {
+            app = a
+            what = String(what.dropFirst(a.rawValue.count + 1))
         }
-        switch what {
-        case "dm":
+        func note(_ title: String, _ subtitle: String, _ body: String) -> AlertNote {
+            AlertNote(uuid: UUID().uuidString, app: app, title: title, subtitle: subtitle, body: body)
+        }
+        let me = cfg.myNames.first ?? "나"
+        switch (what, app) {
+        case ("dm", .kakao):
             present(kind: .dm, note: note("홍길동", "", "잠깐 시간 되세요? 오늘 회의 자료 관련해서 여쭤볼 게 있어요."), demo: true)
-        case "activity":
+        case ("dm", .discord):
+            present(kind: .dm, note: note("gildong", "", "서버 들어와 있어? 같이 볼 게 있는데"), demo: true)
+        case ("dm", _):
+            present(kind: .dm, note: note("홍길동", "", "잠깐 시간 되세요? 오늘 회의 자료 관련해서 여쭤볼 게 있어요."), demo: true)
+        case ("activity", .kakao):
+            present(kind: .activity, note: note("연구실 단톡방 (7)", "", "김철수 : 내일 세미나 자료 공유했습니다."), demo: true)
+        case ("activity", .discord):
+            present(kind: .activity, note: note("chulsoo (#공지, 연구 서버)", "", "다음 주 점검 일정 올렸습니다."), demo: true)
+        case ("activity", _):
             present(kind: .activity, note: note("#general", "스레드 답글", "김철수: 내일 배포 일정은 오전 10시로 확정했습니다."), demo: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                 self.present(kind: .activity, note: note("홍길동, 김철수", "", "단체 DM 시험 메시지입니다."), demo: true)
             }
+        case (_, .kakao):
+            present(kind: .mention, note: note("연구실 단톡방 (7)", "", "김철수 : \(me) 님 이 결과 한 번 봐 주실 수 있을까요?"), demo: true)
+        case (_, .discord):
+            present(kind: .mention, note: note("chulsoo (#연구-공유, 연구 서버)", "", "@\(me) 이 실험 결과 한 번 봐 주세요"), demo: true)
         default:
-            let me = cfg.myNames.first ?? "나"
             present(kind: .mention, note: note("#연구-공유", "", "김철수: @\(me) 이 실험 결과 한 번 봐 주실 수 있을까요?"), demo: true)
         }
     }
@@ -967,13 +1226,20 @@ final class App: NSObject, NSApplicationDelegate {
     private func setupMenu() {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
-        stateItem = NSMenuItem(title: "감시 중", action: nil, keyEquivalent: "")
+        stateItem = NSMenuItem(title: "감시 중 — " + watchedLabel, action: nil, keyEquivalent: "")
         stateItem.isEnabled = false
         menu.addItem(stateItem)
         menu.addItem(.separator())
-        menu.addItem(item("시험: 태그 효과", #selector(demoMention)))
-        menu.addItem(item("시험: DM 효과", #selector(demoDM)))
-        menu.addItem(item("시험: 활동 버블", #selector(demoActivity)))
+        // 앱마다 시험 항목을 서브메뉴로 둔다 (색·분류가 앱별로 다르므로)
+        for a in NoteApp.allCases {
+            let parent = NSMenuItem(title: "시험: \(a.label)", action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            sub.addItem(demoItem("태그 효과", app: a, what: "mention"))
+            sub.addItem(demoItem(a == .slack ? "DM 효과" : "\(a.dmLabel) 효과", app: a, what: "dm"))
+            sub.addItem(demoItem("활동 버블", app: a, what: "activity"))
+            parent.submenu = sub
+            menu.addItem(parent)
+        }
         menu.addItem(.separator())
         pauseItem = item("일시정지", #selector(togglePause))
         menu.addItem(pauseItem)
@@ -983,7 +1249,7 @@ final class App: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         menu.addItem(item("종료", #selector(quit)))
         status.menu = menu
-        setState("감시 중", symbol: "bell.badge")
+        setState("감시 중 — " + watchedLabel, symbol: "bell.badge")
     }
 
     private func item(_ title: String, _ sel: Selector) -> NSMenuItem {
@@ -991,6 +1257,17 @@ final class App: NSObject, NSApplicationDelegate {
         i.target = self
         return i
     }
+
+    /// 시험 메뉴 항목 — 어느 앱의 무슨 효과인지 representedObject 에 담아 둔다
+    private func demoItem(_ title: String, app: NoteApp, what: String) -> NSMenuItem {
+        let i = NSMenuItem(title: title, action: #selector(runDemoItem(_:)), keyEquivalent: "")
+        i.target = self
+        i.representedObject = "\(app.rawValue)-\(what)"
+        return i
+    }
+
+    /// 지켜보는 앱 이름 (메뉴·로그 문구)
+    private let watchedLabel = NoteApp.allCases.map { $0.label }.joined(separator: "·")
 
     private var lastState = ""
     private func setState(_ text: String, symbol: String) {
@@ -1000,9 +1277,9 @@ final class App: NSObject, NSApplicationDelegate {
         status.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "SlackAlert")
     }
 
-    @objc private func demoMention() { runDemo("mention") }
-    @objc private func demoDM() { runDemo("dm") }
-    @objc private func demoActivity() { runDemo("activity") }
+    @objc private func runDemoItem(_ sender: NSMenuItem) {
+        runDemo(sender.representedObject as? String ?? "mention")
+    }
     @objc private func togglePause() {
         paused.toggle()
         pauseItem.state = paused ? .on : .off
@@ -1025,6 +1302,21 @@ final class App: NSObject, NSApplicationDelegate {
 let args = CommandLine.arguments
 var demoArg: String?
 if let i = args.firstIndex(of: "--demo") { demoArg = i + 1 < args.count ? args[i + 1] : "mention" }
+
+// 분류 규칙 점검 (카카오톡·Discord 알림 형식을 로그로 확인한 뒤 규칙을 맞출 때 쓴다):
+//   SlackAlert --classify <slack|kakao|discord> "제목" "부제" "본문"
+if let i = args.firstIndex(of: "--classify") {
+    let rest = Array(args.dropFirst(i + 1))
+    let which = NoteApp(rawValue: rest.first?.lowercased() ?? "") ?? .slack
+    var n = AlertNote(uuid: "test", app: which)
+    n.title = rest.count > 1 ? rest[1] : ""
+    n.subtitle = rest.count > 2 ? rest[2] : ""
+    n.body = rest.count > 3 ? rest[3] : ""
+    let (kind, why) = classify(n, Config.load())
+    let how = (kind == .activity) ? "버블" : "빛줄기"
+    print("\(which.label) → \(kind.rawValue) (\(how)) — \(why)")
+    exit(0)
+}
 
 if demoArg == nil {
     // 이미 떠 있으면 하나만 둔다
