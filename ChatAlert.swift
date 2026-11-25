@@ -59,7 +59,7 @@ enum NoteApp: String, CaseIterable {
     var dmLabel: String {
         switch self {
         case .slack: return "개인 메시지 (DM)"
-        case .kakao: return "1:1 채팅"
+        case .kakao: return "카카오톡 메시지"
         case .discord: return "다이렉트 메시지 (DM)"
         }
     }
@@ -116,7 +116,8 @@ struct Config {
     var mainScreenBubbleOffset = 96.0     // 주 모니터에서는 macOS 배너 아래로 내린다
     var dmTitleHeuristic = true           // Slack: 채널 ID 를 못 찾으면 제목 모양으로 1:1 DM 을 추정
     var discordChannelHeuristic = true    // Discord: 제목의 (#채널) 표시로 서버 채널을 가려냄
-    var kakaoGroupHeuristic = true        // 카카오톡: 본문 "보낸사람 : …"·제목 끝 "(사람 수)" 로 단톡방을 가려냄
+    var kakaoMutedBubble = true           // 카카오톡: 알림 없이 Dock 배지만 늘면(알림 꺼진 채팅방) 버블을 띄움
+    var kakaoMutedWaitSeconds = 2.5       // 배지가 는 뒤 그만큼 기다려도 알림이 없으면 알림 꺼진 방으로 봄
     var quietWhenAppFrontmost = false     // true 면 그 앱을 보고 있을 때 띄우지 않음
     var logBodyChars = 60                 // 로그에 남길 본문 글자 수(0 이면 안 남김)
     var cardSeconds = 15.0                // 태그·DM 카드([확인]·[닫기])가 남아 있는 시간(초)
@@ -149,7 +150,8 @@ struct Config {
         if let v = num("mainScreenBubbleOffset") { c.mainScreenBubbleOffset = v }
         if let v = j["dmTitleHeuristic"] as? Bool { c.dmTitleHeuristic = v }
         if let v = j["discordChannelHeuristic"] as? Bool { c.discordChannelHeuristic = v }
-        if let v = j["kakaoGroupHeuristic"] as? Bool { c.kakaoGroupHeuristic = v }
+        if let v = j["kakaoMutedBubble"] as? Bool { c.kakaoMutedBubble = v }
+        if let v = j["kakaoMutedWaitSeconds"] as? Double { c.kakaoMutedWaitSeconds = v }
         // 예전 키(Slack 전용 이름)도 그대로 받아 준다
         if let v = j["quietWhenSlackFrontmost"] as? Bool { c.quietWhenAppFrontmost = v }
         if let v = j["quietWhenAppFrontmost"] as? Bool { c.quietWhenAppFrontmost = v }
@@ -344,22 +346,13 @@ func classifyDiscord(_ n: AlertNote, _ cfg: Config) -> (Kind, String) {
     return (.dm, "제목에 채널 표시 없음 → DM 추정")
 }
 
-/// 카카오톡: 1:1 채팅은 빛줄기, 단톡방은 버블.
-/// 근거(실측): 카카오톡 맥 앱의 알림 생성 선택자
-/// `-[RFNotificationManager requestNotificationWithTitle:message:soundName:contentImage:imageUrl:identifier:userInfo:timeInterval:]`
-/// 에는 부제 인자가 없다 — 즉 제목과 본문만 온다. 그래서 부제로는 가릴 수 없다.
-/// 근거(추측): 단톡방은 제목이 방 이름이고 본문이 "보낸사람 : 내용" 꼴로 오거나
-/// 제목 끝에 사람 수가 "(5)" 처럼 붙는다. 둘 중 하나가 보이면 단톡방으로 본다.
+/// 카카오톡: 개인·단톡을 가르지 않고 '알림 허용' 여부로 나눈다(2026-11-25 사용자 지시).
+/// 카카오톡은 알림을 꺼 둔 채팅방에서는 macOS 알림을 아예 보내지 않는다(멘션·키워드 알림만 예외).
+/// 그래서 알림 기록에 들어온 카카오톡 알림은 모두 '알림 허용 채팅방'(또는 멘션·키워드)이고 빛줄기로 띄운다.
+/// 알림 꺼진 채팅방의 메시지는 알림이 없으니 여기로 오지 않는다 — Dock 배지 증가로 따로 잡는다
+/// (`AppDelegate.kakaoBadgeChanged`, 버블).
 func classifyKakao(_ n: AlertNote, _ cfg: Config) -> (Kind, String) {
-    guard cfg.kakaoGroupHeuristic else { return (.dm, "카카오톡 추정 끔 → 모두 1:1 취급") }
-    if n.title.range(of: "\\(\\s*[0-9]+\\s*\\)\\s*$", options: .regularExpression) != nil {
-        return (.activity, "제목 끝에 사람 수 → 단톡방 추정")
-    }
-    // "홍길동 : 안녕하세요" — 콜론 앞이 이름 길이이고 뒤에 공백이 있을 때만 (시각 "11:30" 은 걸리지 않는다)
-    if n.body.range(of: "^[^\\n:]{1,20}\\s:\\s", options: .regularExpression) != nil {
-        return (.activity, "본문이 '보낸사람 : …' 꼴 → 단톡방 추정")
-    }
-    return (.dm, "제목·본문에 단톡방 표시 없음 → 1:1 추정")
+    return (.dm, "알림 허용 채팅방")
 }
 
 // MARK: - 채널로 이동
@@ -1094,6 +1087,9 @@ final class App: NSObject, NSApplicationDelegate {
     private var cfgStamp: Date?
     private var timer: Timer?
     private var paused = false
+    // 카카오톡 '알림 꺼진 채팅방' 감지: MyTaskbar 가 보내는 Dock 배지 값과 마지막 카카오톡 알림 시각
+    private var kakaoBadge: Int?
+    private var lastKakaoNoteAt = Date.distantPast
     private var lastLoggedError: String?
     let demo: String?
 
@@ -1118,6 +1114,40 @@ final class App: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated { self.tick() }
         }
         tick()
+        // Dock 배지는 MyTaskbar 가 분산 알림으로 알려 준다(이 앱에 접근성 권한이 없어도 된다).
+        // 막 켜졌으니 지금 값을 한 번 달라고 요청한다 — 그 값은 기준점일 뿐 버블을 띄우지 않는다.
+        let dnc = DistributedNotificationCenter.default()
+        dnc.addObserver(self, selector: #selector(dockBadgesChanged(_:)),
+                        name: Notification.Name("local.mytaskbar.dockBadges"), object: nil)
+        dnc.postNotificationName(Notification.Name("local.mytaskbar.dockBadges.request"),
+                                 object: nil, userInfo: nil, deliverImmediately: true)
+    }
+
+    /// MyTaskbar 가 보낸 Dock 배지(번들 ID → 글자). 카카오톡 숫자가 늘었는데 그 무렵 카카오톡 알림이
+    /// 없었다면 알림 꺼진 채팅방의 메시지로 보고 버블을 띄운다. 방 이름·내용은 알 수 없다.
+    @objc private func dockBadgesChanged(_ note: Notification) {
+        let labels = note.userInfo as? [String: String] ?? [:]
+        let count = Int(labels[NoteApp.kakao.bundleID] ?? "") ?? 0
+        let previous = kakaoBadge
+        kakaoBadge = count
+        guard let previous, count > previous, cfg.kakaoMutedBubble else { return }
+        let changedAt = Date()
+        DispatchQueue.main.asyncAfter(deadline: .now() + cfg.kakaoMutedWaitSeconds) { [weak self] in
+            guard let self else { return }
+            // 배지가 늘기 조금 전(알림이 먼저 기록되는 경우)부터 지금까지 카카오톡 알림이 있었으면 그 알림 몫이다
+            if self.lastKakaoNoteAt > changedAt.addingTimeInterval(-4) {
+                log("[카카오톡/배지] \(previous)→\(count) — 같은 때 알림이 있어 넘어감")
+                return
+            }
+            let added = count - previous
+            log("[카카오톡/알림 꺼진 방] 배지 \(previous)→\(count), 알림 없음 → 버블")
+            if self.paused { return }
+            if self.cfg.quietWhenAppFrontmost,
+               NSWorkspace.shared.frontmostApplication?.bundleIdentifier == NoteApp.kakao.bundleID { return }
+            self.bubbles.show(app: .kakao, title: "알림 꺼진 채팅방", subtitle: "",
+                              body: "새 메시지 \(added)개 · 안 읽은 메시지 \(self.kakaoBadge ?? count)개",
+                              cfg: self.cfg, onConfirm: { activateApp(.kakao) })
+        }
     }
 
     private func configStamp() -> Date? {
@@ -1150,6 +1180,7 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     private func handle(_ n: AlertNote) {
+        if n.app == .kakao { lastKakaoNoteAt = Date() }
         let (kind, why) = classify(n, cfg)
         let bodyLog = cfg.logBodyChars > 0 ? String(n.body.prefix(cfg.logBodyChars)) : "(생략)"
         // 원본 필드를 그대로 남긴다 — 카카오톡·Discord 분류 규칙을 나중에 실제 알림으로 맞추기 위해
@@ -1204,7 +1235,8 @@ final class App: NSObject, NSApplicationDelegate {
         case ("dm", _):
             present(kind: .dm, note: note("홍길동", "", "잠깐 시간 되세요? 오늘 회의 자료 관련해서 여쭤볼 게 있어요."), demo: true)
         case ("activity", .kakao):
-            present(kind: .activity, note: note("연구실 단톡방 (7)", "", "김철수 : 내일 세미나 자료 공유했습니다."), demo: true)
+            // 카카오톡의 버블은 '알림 꺼진 채팅방'(배지만 는 경우)뿐이다
+            present(kind: .activity, note: note("알림 꺼진 채팅방", "", "새 메시지 2개 · 안 읽은 메시지 5개"), demo: true)
         case ("activity", .discord):
             present(kind: .activity, note: note("chulsoo (#공지, 연구 서버)", "", "다음 주 점검 일정 올렸습니다."), demo: true)
         case ("activity", _):
@@ -1236,7 +1268,7 @@ final class App: NSObject, NSApplicationDelegate {
             let sub = NSMenu()
             sub.addItem(demoItem("태그 효과", app: a, what: "mention"))
             sub.addItem(demoItem(a == .slack ? "DM 효과" : "\(a.dmLabel) 효과", app: a, what: "dm"))
-            sub.addItem(demoItem("활동 버블", app: a, what: "activity"))
+            sub.addItem(demoItem(a == .kakao ? "알림 꺼진 채팅방 버블" : "활동 버블", app: a, what: "activity"))
             parent.submenu = sub
             menu.addItem(parent)
         }
