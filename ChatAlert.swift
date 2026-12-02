@@ -373,7 +373,7 @@ func classifyDiscord(_ n: AlertNote, _ cfg: Config) -> (Kind, String) {
 /// 카카오톡은 알림을 꺼 둔 채팅방에서는 macOS 알림을 아예 보내지 않는다(멘션·키워드 알림만 예외).
 /// 그래서 알림 기록에 들어온 카카오톡 알림은 모두 '알림 허용 채팅방'(또는 멘션·키워드)이고 빛줄기로 띄운다.
 /// 알림 꺼진 채팅방의 메시지는 알림이 없으니 여기로 오지 않는다 — Dock 배지 증가로 따로 잡는다
-/// (`AppDelegate.kakaoBadgeChanged`, 버블).
+/// (`App.kakaoBadgeChanged`, 버블).
 func classifyKakao(_ n: AlertNote, _ cfg: Config) -> (Kind, String) {
     return (.dm, "알림 허용 채팅방")
 }
@@ -504,6 +504,31 @@ func activateApp(_ which: NoteApp) {
         NSWorkspace.shared.openApplication(at: url, configuration: conf)
     } else {
         log("이동 실패: \(which.label)(\(which.bundleID)) 을(를) 찾지 못함")
+    }
+}
+
+/// Dock 의 앱 아이콘 배지 글자를 읽는다. 배지가 없거나 그 앱이 Dock 에 없으면 "", Dock 을 못 읽으면 nil.
+/// Dock 프로세스의 AX 트리: 앱 → AXList → AXApplicationDockItem(AXURL = 앱 경로, AXStatusLabel = 배지).
+enum DockBadge {
+    static func label(forBundleID id: String) -> String? {
+        guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first,
+              let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return nil }
+        let target = appURL.standardizedFileURL.path
+        let root = AXUIElementCreateApplication(dock.processIdentifier)
+        func attr(_ e: AXUIElement, _ k: String) -> CFTypeRef? {
+            var v: CFTypeRef?
+            return AXUIElementCopyAttributeValue(e, k as CFString, &v) == .success ? v : nil
+        }
+        guard let lists = attr(root, kAXChildrenAttribute) as? [AXUIElement] else { return nil }
+        for list in lists {
+            for item in (attr(list, kAXChildrenAttribute) as? [AXUIElement]) ?? [] {
+                guard (attr(item, kAXSubroleAttribute) as? String) == "AXApplicationDockItem",
+                      let url = attr(item, kAXURLAttribute) as? URL,
+                      url.standardizedFileURL.path == target else { continue }
+                return (attr(item, "AXStatusLabel") as? String) ?? ""
+            }
+        }
+        return ""
     }
 }
 
@@ -1078,8 +1103,10 @@ final class App: NSObject, NSApplicationDelegate {
     private var cfgStamp: Date?
     private var timer: Timer?
     private var paused = false
-    // 카카오톡 '알림 꺼진 채팅방' 감지: MyTaskbar 가 보내는 Dock 배지 값과 마지막 카카오톡 알림 시각
+    // 카카오톡 '알림 꺼진 채팅방' 감지: Dock 에서 읽은 카카오톡 배지 값과 마지막 카카오톡 알림 시각
     private var kakaoBadge: Int?
+    private var badgeTimer: Timer?
+    private var badgeReading = false
     private var lastKakaoNoteAt = Date.distantPast
     // 마지막 '알림 꺼진 채팅방' 버블을 닫는 함수와 띄운 시각 — 카카오톡 알림이 늦게 기록되면 거둔다
     private var mutedBubbleCloser: (close: () -> Void, at: Date)?
@@ -1107,20 +1134,43 @@ final class App: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated { self.tick() }
         }
         tick()
-        // Dock 배지는 MyTaskbar 가 분산 알림으로 알려 준다(이 앱에 접근성 권한이 없어도 된다).
-        // 막 켜졌으니 지금 값을 한 번 달라고 요청한다 — 그 값은 기준점일 뿐 버블을 띄우지 않는다.
-        let dnc = DistributedNotificationCenter.default()
-        dnc.addObserver(self, selector: #selector(dockBadgesChanged(_:)),
-                        name: Notification.Name("local.mytaskbar.dockBadges"), object: nil)
-        dnc.postNotificationName(Notification.Name("local.mytaskbar.dockBadges.request"),
-                                 object: nil, userInfo: nil, deliverImmediately: true)
+        startKakaoBadgeWatch()
     }
 
-    /// MyTaskbar 가 보낸 Dock 배지(번들 ID → 글자). 카카오톡 숫자가 늘었는데 그 무렵 카카오톡 알림이
-    /// 없었다면 알림 꺼진 채팅방의 메시지로 보고 버블을 띄운다. 방 이름·내용은 알 수 없다.
-    @objc private func dockBadgesChanged(_ note: Notification) {
-        let labels = note.userInfo as? [String: String] ?? [:]
-        let count = Int(labels[NoteApp.kakao.bundleID] ?? "") ?? 0
+    /// 카카오톡 Dock 아이콘의 배지(안 읽은 수)를 2초마다 직접 읽는다(손쉬운 사용 권한 필요).
+    /// Dock 은 배지가 바뀌어도 AX 알림을 보내지 않아(실측) 주기적으로 읽는다. 첫 값은 기준점일 뿐 버블을 띄우지 않는다.
+    private func startKakaoBadgeWatch() {
+        guard cfg.kakaoMutedBubble else { return }
+        if !AXIsProcessTrusted() {
+            // 처음 한 번 macOS 권한 창을 띄운다. 권한을 주면 다음 읽기부터 저절로 동작한다.
+            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(opts)
+            log("손쉬운 사용 권한이 없어 카카오톡 '알림 꺼진 방' 감지를 기다리는 중 — 시스템 설정에서 ChatAlert 를 켜 주세요")
+        }
+        badgeTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { _ in
+            MainActor.assumeIsolated { self.pollKakaoBadge() }
+        }
+        pollKakaoBadge()
+    }
+
+    private func pollKakaoBadge() {
+        guard !badgeReading, AXIsProcessTrusted() else { return }
+        badgeReading = true
+        DispatchQueue.global(qos: .utility).async {
+            let label = DockBadge.label(forBundleID: NoteApp.kakao.bundleID)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self.badgeReading = false
+                    // nil 은 Dock 을 못 읽은 것 — 그때는 기준점을 바꾸지 않는다
+                    if let label { self.kakaoBadgeChanged(Int(label) ?? 0) }
+                }
+            }
+        }
+    }
+
+    /// 카카오톡 숫자가 늘었는데 그 무렵 카카오톡 알림이 없었다면 알림 꺼진 채팅방의 메시지로 보고
+    /// 버블을 띄운다. 방 이름·내용은 알 수 없다.
+    private func kakaoBadgeChanged(_ count: Int) {
         let previous = kakaoBadge
         kakaoBadge = count
         guard let previous, count > previous, cfg.kakaoMutedBubble else { return }
@@ -1286,6 +1336,7 @@ final class App: NSObject, NSApplicationDelegate {
         menu.addItem(item("설정 파일 열기", #selector(openConfig)))
         menu.addItem(item("로그 열기", #selector(openLog)))
         menu.addItem(item("전체 디스크 접근 권한 설정 열기", #selector(openPrivacy)))
+        menu.addItem(item("손쉬운 사용 권한 설정 열기", #selector(openAccessibility)))
         menu.addItem(.separator())
         menu.addItem(item("종료", #selector(quit)))
         status.menu = menu
@@ -1330,6 +1381,9 @@ final class App: NSObject, NSApplicationDelegate {
     @objc private func openLog() { NSWorkspace.shared.open(URL(fileURLWithPath: logPath)) }
     @objc private func openPrivacy() {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
+    }
+    @objc private func openAccessibility() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
     @objc private func quit() {
         log("종료")
