@@ -1,15 +1,15 @@
-// ChatAlert — Slack·카카오톡·Discord 알림을 여러 모니터에 눈에 띄게 다시 보여 주는 메뉴 막대 앱
+// ChatAlert — Slack·카카오톡·Discord·채팅+ 알림을 여러 모니터에 눈에 띄게 다시 보여 주는 메뉴 막대 앱
 //
 // 동작:
 //   1. macOS 알림 기록(usernoted DB)에서 지켜보는 앱(NoteApp)의 알림만 주기적으로 읽는다.
 //   2. 알림을 분류한다.
-//      - 나를 @태그 / 1:1 DM  → 그 앱 창까지 모니터를 가로지르는 빛줄기 + 도착 카드 (Slack 은 왼쪽으로, 카카오톡·Discord 는 오른쪽으로)
+//      - 나를 @태그 / 1:1 DM  → 그 앱 창까지 모니터를 가로지르는 빛줄기 + 도착 카드 (Slack·채팅+ 는 왼쪽으로, 카카오톡·Discord 는 오른쪽으로)
 //      - 그 밖의 활동           → 모든 모니터 오른쪽 위에 버블
-//      색은 앱마다 다르다 (Slack 흰색, 카카오톡 노란색, Discord 보라색 — 설정으로 바꿀 수 있다).
+//      색은 앱마다 다르다 (Slack 흰색, 카카오톡 노란색, Discord 보라색, 채팅+ 파란색 — 설정으로 바꿀 수 있다).
 //   3. 분류 근거와 알림 원본 필드는 ~/Library/Logs/ChatAlert.log 에 남겨 규칙을 다듬을 수 있게 한다.
 //
 // 설정: ~/.config/chat-alert/config.json (바뀌면 자동으로 다시 읽는다)
-// 시험: ChatAlert --demo [slack|kakao|discord-]mention|dm|activity
+// 시험: ChatAlert --demo [slack|kakao|discord|chatplus-]mention|dm|activity
 
 import AppKit
 import QuartzCore
@@ -28,12 +28,14 @@ let notifDBPath = home + "/Library/Group Containers/group.com.apple.usernoted/db
 /// 앱을 띄우거나 아이콘을 읽을 때는 아래 정규 표기 번들 ID 를 쓴다.
 enum NoteApp: String, CaseIterable {
     case slack, kakao, discord
+    case chatplus   // 채팅+(SKT 문자·RCS 앱 ChattingPlus, 2026-12-11 추가)
 
     var bundleID: String {
         switch self {
         case .slack: return "com.tinyspeck.slackmacgap"
         case .kakao: return "com.kakao.KakaoTalkMac"
         case .discord: return "com.hnc.Discord"
+        case .chatplus: return "com.sktelecom.torchlight"
         }
     }
 
@@ -43,6 +45,7 @@ enum NoteApp: String, CaseIterable {
         case .slack: return "Slack"
         case .kakao: return "카카오톡"
         case .discord: return "Discord"
+        case .chatplus: return "채팅+"
         }
     }
 
@@ -52,14 +55,16 @@ enum NoteApp: String, CaseIterable {
         case .slack: return "#FFFFFF"
         case .kakao: return "#FEE500"
         case .discord: return "#9B6BFF"
+        case .chatplus: return "#3B7CF3"      // 채팅+ 앱 아이콘의 파란색
         }
     }
 
     /// 빛줄기가 흐르는 방향 기본값 — Slack 은 왼쪽으로, 카카오톡·Discord 는 오른쪽으로(2026-11-25 사용자 지시).
+    /// 채팅+ 는 왼쪽으로 둬 양쪽에 두 앱씩 나눈다(같은 방향인 Slack 과는 색으로 가른다).
     /// 앱마다 방향이 달라 빛줄기만 보고도 어느 앱인지 알 수 있다.
     var defaultSweepLeft: Bool {
         switch self {
-        case .slack: return true
+        case .slack, .chatplus: return true
         case .kakao, .discord: return false
         }
     }
@@ -70,6 +75,7 @@ enum NoteApp: String, CaseIterable {
         case .slack: return "개인 메시지 (DM)"
         case .kakao: return "카카오톡 메시지"
         case .discord: return "다이렉트 메시지 (DM)"
+        case .chatplus: return "문자 메시지"
         }
     }
 
@@ -79,6 +85,7 @@ enum NoteApp: String, CaseIterable {
         case .slack: return "확인 — Slack 열기"
         case .kakao: return "확인 — 카카오톡 열기"
         case .discord: return "확인 — Discord 열기"
+        case .chatplus: return "확인 — 채팅+ 열기"
         }
     }
 
@@ -131,7 +138,8 @@ struct Config {
     var kakaoMutedWaitSeconds = 8.0       // 배지가 는 뒤 그만큼 기다려도 알림이 없으면 알림 꺼진 방으로 봄
                                           // (알림 기록이 배지보다 5초쯤 늦게 들어오는 때가 있어 넉넉히 둔다)
     // 버블·카드에 보낸 사람·방 이름·본문을 보이지 않고 '새 메시지가 왔습니다'만 띄울 앱(2026-11-25 사용자 지시)
-    var hideContentApps: Set<NoteApp> = [.kakao, .discord]
+    // 채팅+ 도 개인 문자(인증번호 포함)라 카카오톡과 같이 숨긴다(2026-12-11)
+    var hideContentApps: Set<NoteApp> = [.kakao, .discord, .chatplus]
     var quietWhenAppFrontmost = false     // true 면 그 앱을 보고 있을 때 띄우지 않음
     var logBodyChars = 60                 // 로그에 남길 본문 글자 수(0 이면 안 남김)
     var cardSeconds = 15.0                // 태그·DM 카드([확인]·[닫기])가 남아 있는 시간(초)
@@ -327,13 +335,14 @@ func classify(_ n: AlertNote, _ cfg: Config) -> (Kind, String) {
     for name in cfg.myNames where !name.isEmpty {
         let low = name.lowercased()
         if text.contains("@" + low) { return (.mention, "본문에 @\(name)") }
-        // Discord·카카오톡은 멘션을 꼭 @ 로 적지 않으므로 이름만 있어도 태그로 본다
+        // Discord·카카오톡·채팅+ 는 멘션을 꼭 @ 로 적지 않으므로 이름만 있어도 태그로 본다
         if n.app != .slack && text.contains(low) { return (.mention, "본문에 내 이름 '\(name)'") }
     }
     switch n.app {
     case .slack: return classifySlack(n, cfg)
     case .discord: return classifyDiscord(n, cfg)
     case .kakao: return classifyKakao(n, cfg)
+    case .chatplus: return classifyChatPlus(n, cfg)
     }
 }
 
@@ -378,6 +387,19 @@ func classifyKakao(_ n: AlertNote, _ cfg: Config) -> (Kind, String) {
     return (.dm, "알림 허용 채팅방")
 }
 
+/// 채팅+(문자·RCS): 나에게 온 문자라 기본은 빛줄기.
+/// 다만 광고 문자는 법(정보통신망법 제50조)상 본문이 "(광고)" 로 시작해야 하므로 그것만 버블로 내린다.
+/// 실측 알림(2026-12-09): 제목=보낸 사람 이름(연락처에 없으면 번호), 부제 없음, 본문=문자 내용,
+/// 식별자 iden="/main/tel:+82114,…"(대화 상대 번호). 단체 대화 형식은 아직 못 봤다 — 로그 원본 필드로 맞춘다.
+func classifyChatPlus(_ n: AlertNote, _ cfg: Config) -> (Kind, String) {
+    // "[Web발신]" 같은 머리말이 앞에 붙는 때가 있어 맨 앞 15자 안에서 찾는다
+    let head = n.body.trimmingCharacters(in: .whitespacesAndNewlines).prefix(15)
+    if head.contains("(광고)") || head.contains("[광고]") {
+        return (.activity, "광고 문자(본문이 '(광고)'로 시작)")
+    }
+    return (.dm, "문자 메시지")
+}
+
 // MARK: - 채널로 이동
 
 /// [확인]을 누르면 갈 곳
@@ -394,6 +416,7 @@ func deepLink(in n: AlertNote) -> URL? {
     switch n.app {
     case .discord: prefixes = ["discord://", "https://discord.com/channels/", "https://discordapp.com/channels/"]
     case .kakao: prefixes = ["kakaotalk://"]
+    case .chatplus: prefixes = ["chattingplus://"]   // 앱이 등록한 스킴. 알림에 실린 것은 아직 못 봤다
     case .slack: prefixes = []          // Slack 은 채널 ID 로 주소를 직접 만든다
     }
     guard !prefixes.isEmpty else { return nil }
@@ -435,7 +458,7 @@ func openTarget(_ t: AlertTarget, cfg: Config) {
         NSWorkspace.shared.open(url)
         return
     }
-    // 카카오톡·Discord 는 특정 대화를 가리키는 공개 주소가 없어 앱만 앞으로 가져온다
+    // 카카오톡·Discord·채팅+ 는 특정 대화를 가리키는 공개 주소가 없어 앱만 앞으로 가져온다
     log("이동: \(t.app.label) 을(를) 앞으로 가져옴 (\(t.switchName))")
     activateApp(t.app)
 }
@@ -1295,6 +1318,11 @@ final class App: NSObject, NSApplicationDelegate {
         case ("activity", .kakao):
             // 카카오톡의 버블은 '알림 꺼진 채팅방'(배지만 는 경우)뿐이다
             present(kind: .activity, note: note("알림 꺼진 채팅방", "", "새 메시지 2개 · 안 읽은 메시지 5개"), demo: true)
+        case ("dm", .chatplus):
+            present(kind: .dm, note: note("홍길동", "", "오늘 저녁 7시에 정문에서 봬요."), demo: true)
+        case ("activity", .chatplus):
+            // 채팅+ 의 버블은 광고 문자뿐이다
+            present(kind: .activity, note: note("1588-0000", "", "(광고) 이번 달 요금제 혜택 안내"), demo: true)
         case ("activity", .discord):
             present(kind: .activity, note: note("chulsoo (#공지, 연구 서버)", "", "다음 주 점검 일정 올렸습니다."), demo: true)
         case ("activity", _):
@@ -1304,6 +1332,8 @@ final class App: NSObject, NSApplicationDelegate {
             }
         case (_, .kakao):
             present(kind: .mention, note: note("연구실 단톡방 (7)", "", "김철수 : \(me) 님 이 결과 한 번 봐 주실 수 있을까요?"), demo: true)
+        case (_, .chatplus):
+            present(kind: .mention, note: note("김철수", "", "\(me) 님, 내일 발표 자료 확인 부탁드려요."), demo: true)
         case (_, .discord):
             present(kind: .mention, note: note("chulsoo (#연구-공유, 연구 서버)", "", "@\(me) 이 실험 결과 한 번 봐 주세요"), demo: true)
         default:
@@ -1326,7 +1356,8 @@ final class App: NSObject, NSApplicationDelegate {
             let sub = NSMenu()
             sub.addItem(demoItem("태그 효과", app: a, what: "mention"))
             sub.addItem(demoItem(a == .slack ? "DM 효과" : "\(a.dmLabel) 효과", app: a, what: "dm"))
-            sub.addItem(demoItem(a == .kakao ? "알림 꺼진 채팅방 버블" : "활동 버블", app: a, what: "activity"))
+            sub.addItem(demoItem(a == .kakao ? "알림 꺼진 채팅방 버블" : a == .chatplus ? "광고 문자 버블" : "활동 버블",
+                                 app: a, what: "activity"))
             parent.submenu = sub
             menu.addItem(parent)
         }
@@ -1398,7 +1429,7 @@ var demoArg: String?
 if let i = args.firstIndex(of: "--demo") { demoArg = i + 1 < args.count ? args[i + 1] : "mention" }
 
 // 분류 규칙 점검 (카카오톡·Discord 알림 형식을 로그로 확인한 뒤 규칙을 맞출 때 쓴다):
-//   ChatAlert --classify <slack|kakao|discord> "제목" "부제" "본문"
+//   ChatAlert --classify <slack|kakao|discord|chatplus> "제목" "부제" "본문"
 if let i = args.firstIndex(of: "--classify") {
     let rest = Array(args.dropFirst(i + 1))
     let which = NoteApp(rawValue: rest.first?.lowercased() ?? "") ?? .slack

@@ -11,12 +11,14 @@
   "appColors": {
     "slack": "#FFFFFF",
     "kakao": "#FEE500",
-    "discord": "#9B6BFF"
+    "discord": "#9B6BFF",
+    "chatplus": "#3B7CF3"
   },
   "sweepDirections": {
     "slack": "left",
     "kakao": "right",
-    "discord": "right"
+    "discord": "right",
+    "chatplus": "left"
   },
   "bubbleSeconds": 7,
   "bubbleMax": 4,
@@ -26,7 +28,7 @@
   "discordChannelHeuristic": true,
   "kakaoMutedBubble": true,
   "kakaoMutedWaitSeconds": 8,
-  "hideContent": ["kakao", "discord"],
+  "hideContent": ["kakao", "discord", "chatplus"],
   "quietWhenAppFrontmost": false,
   "logBodyChars": 60,
   "cardSeconds": 15,
