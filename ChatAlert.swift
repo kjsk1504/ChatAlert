@@ -2029,6 +2029,12 @@ final class App: NSObject, NSApplicationDelegate {
     private func setupMenu() {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
+        // 아이콘을 눌렀을 때 어떤 프로그램인지 맨 위에 보인다(2026-12-16 사용자 지시)
+        let nameItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        nameItem.attributedTitle = NSAttributedString(string: "ChatAlert — 메신저·메일 알림",
+                                                      attributes: [.font: NSFont.boldSystemFont(ofSize: 13)])
+        nameItem.isEnabled = false
+        menu.addItem(nameItem)
         stateItem = NSMenuItem(title: "감시 중 — " + watchedLabel, action: nil, keyEquivalent: "")
         stateItem.isEnabled = false
         menu.addItem(stateItem)
@@ -2088,6 +2094,7 @@ final class App: NSObject, NSApplicationDelegate {
         lastState = text
         stateItem.title = text
         status.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "ChatAlert")
+        status.button?.toolTip = "ChatAlert — " + text
     }
 
     @objc private func runDemoItem(_ sender: NSMenuItem) {
