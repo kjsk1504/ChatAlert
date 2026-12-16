@@ -1,15 +1,17 @@
-// ChatAlert — Slack·카카오톡·Discord·채팅+ 알림을 여러 모니터에 눈에 띄게 다시 보여 주는 메뉴 막대 앱
+// ChatAlert — Slack·카카오톡·Discord·채팅+ 알림과 새 메일을 여러 모니터에 눈에 띄게 다시 보여 주는 메뉴 막대 앱
 //
 // 동작:
 //   1. macOS 알림 기록(usernoted DB)에서 지켜보는 앱(NoteApp)의 알림만 주기적으로 읽는다.
+//      메일은 알림 기록 대신 Apple Mail 의 메일 색인(Envelope Index)에서 새 메일을 읽는다.
 //   2. 알림을 분류한다.
 //      - 나를 @태그 / 1:1 DM  → 그 앱 창까지 모니터를 가로지르는 빛줄기 + 도착 카드 (Slack·채팅+ 는 왼쪽으로, 카카오톡·Discord 는 오른쪽으로)
-//      - 그 밖의 활동           → 모든 모니터 오른쪽 위에 버블
-//      색은 앱마다 다르다 (Slack 흰색, 카카오톡 노란색, Discord 보라색, 채팅+ 파란색 — 설정으로 바꿀 수 있다).
+//      - 새 메일(주요)          → 양쪽 끝 모니터에서 빛이 와 가운데 모니터에서 만나고 그 자리에 카드
+//      - 그 밖의 활동           → 모든 모니터 오른쪽 위에 버블 (메일은 거래·업데이트·프로모션 분류)
+//      색은 앱마다 다르다 (Slack 흰색, 카카오톡 노란색, Discord 보라색, 채팅+ 파란색, Mail 주황색 — 설정으로 바꿀 수 있다).
 //   3. 분류 근거와 알림 원본 필드는 ~/Library/Logs/ChatAlert.log 에 남겨 규칙을 다듬을 수 있게 한다.
 //
 // 설정: ~/.config/chat-alert/config.json (바뀌면 자동으로 다시 읽는다)
-// 시험: ChatAlert --demo [slack|kakao|discord|chatplus-]mention|dm|activity
+// 시험: ChatAlert --demo [slack|kakao|discord|chatplus|mail-]mention|dm|activity
 
 import AppKit
 import QuartzCore
@@ -29,6 +31,7 @@ let notifDBPath = home + "/Library/Group Containers/group.com.apple.usernoted/db
 enum NoteApp: String, CaseIterable {
     case slack, kakao, discord
     case chatplus   // 채팅+(SKT 문자·RCS 앱 ChattingPlus, 2026-12-11 추가)
+    case mail       // Apple Mail(2026-12-16 추가) — 알림 기록이 아니라 메일 색인(Envelope Index)을 직접 읽는다
 
     var bundleID: String {
         switch self {
@@ -36,8 +39,13 @@ enum NoteApp: String, CaseIterable {
         case .kakao: return "com.kakao.KakaoTalkMac"
         case .discord: return "com.hnc.Discord"
         case .chatplus: return "com.sktelecom.torchlight"
+        case .mail: return "com.apple.mail"
         }
     }
+
+    /// macOS 알림 기록에서 읽는 앱인지. 메일은 알림 설정과 상관없이 잡으려고 메일 색인을 따로 읽으므로 빠진다
+    /// (알림 기록까지 읽으면 메일 알림을 켜 둔 경우 두 번 뜬다).
+    var viaNotifications: Bool { self != .mail }
 
     /// 사람에게 보여 줄 이름
     var label: String {
@@ -46,6 +54,7 @@ enum NoteApp: String, CaseIterable {
         case .kakao: return "카카오톡"
         case .discord: return "Discord"
         case .chatplus: return "채팅+"
+        case .mail: return "Mail"
         }
     }
 
@@ -56,16 +65,19 @@ enum NoteApp: String, CaseIterable {
         case .kakao: return "#FEE500"
         case .discord: return "#9B6BFF"
         case .chatplus: return "#3B7CF3"      // 채팅+ 앱 아이콘의 파란색
+        case .mail: return "#FF7A45"          // 다른 네 앱(흰·노랑·보라·파랑)과 겹치지 않는 주황
         }
     }
 
     /// 빛줄기가 흐르는 방향 기본값 — Slack 은 왼쪽으로, 카카오톡·Discord 는 오른쪽으로(2026-11-25 사용자 지시).
     /// 채팅+ 는 왼쪽으로 둬 양쪽에 두 앱씩 나눈다(같은 방향인 Slack 과는 색으로 가른다).
+    /// 메일은 양쪽 끝에서 빛이 와 가운데 모니터에서 만난다(2026-12-16 사용자 지시).
     /// 앱마다 방향이 달라 빛줄기만 보고도 어느 앱인지 알 수 있다.
-    var defaultSweepLeft: Bool {
+    var defaultSweep: SweepDir {
         switch self {
-        case .slack, .chatplus: return true
-        case .kakao, .discord: return false
+        case .slack, .chatplus: return .left
+        case .kakao, .discord: return .right
+        case .mail: return .both
         }
     }
 
@@ -76,6 +88,7 @@ enum NoteApp: String, CaseIterable {
         case .kakao: return "카카오톡 메시지"
         case .discord: return "다이렉트 메시지 (DM)"
         case .chatplus: return "문자 메시지"
+        case .mail: return "새 메일"
         }
     }
 
@@ -86,13 +99,19 @@ enum NoteApp: String, CaseIterable {
         case .kakao: return "확인 — 카카오톡 열기"
         case .discord: return "확인 — Discord 열기"
         case .chatplus: return "확인 — 채팅+ 열기"
+        case .mail: return "확인 — Gmail 열기"
         }
     }
 
     static func from(dbIdentifier id: String) -> NoteApp? {
         let low = id.lowercased()
-        return allCases.first { $0.bundleID.lowercased() == low }
+        return allCases.first { $0.viaNotifications && $0.bundleID.lowercased() == low }
     }
+}
+
+/// 빛줄기 방향: 왼쪽으로(오른쪽 끝 모니터에서 출발) · 오른쪽으로(왼쪽 끝에서 출발) · 양쪽(두 끝에서 가운데 모니터로)
+enum SweepDir: String {
+    case left, right, both
 }
 
 // MARK: - 로그
@@ -126,8 +145,18 @@ struct Config {
     var holdSeconds = 2.8                 // 도착 뒤 카드·테두리가 남아 있는 시간(초)
     // 앱별 강조색. 예전 설정 키 sweepColor 는 더 읽지 않는다 — 앱별 색을 덮어 버리기 때문이다.
     var appColors: [NoteApp: String] = Dictionary(uniqueKeysWithValues: NoteApp.allCases.map { ($0, $0.defaultColor) })
-    // 앱별 빛줄기 방향: true 면 왼쪽으로(오른쪽 끝 모니터에서 출발), false 면 오른쪽으로(왼쪽 끝에서 출발)
-    var sweepLeft: [NoteApp: Bool] = Dictionary(uniqueKeysWithValues: NoteApp.allCases.map { ($0, $0.defaultSweepLeft) })
+    // 앱별 빛줄기 방향(left·right·both)
+    var sweepDir: [NoteApp: SweepDir] = Dictionary(uniqueKeysWithValues: NoteApp.allCases.map { ($0, $0.defaultSweep) })
+    // 메일 감시(2026-12-16)
+    var mailEnabled = true
+    var mailPollInterval = 2.0            // 메일 색인을 읽는 주기(초)
+    var mailMaxAgeMinutes = 30.0          // 받은 지 이보다 오래된 메일은 띄우지 않음(동기화로 옛 메일이 새로 들어올 때 대비)
+    // Apple Mail 분류 중 버블로 내릴 것 (나머지 '주요'·분류 없음은 양쪽 빛줄기)
+    var mailBubbleCategories: Set<Int> = [1, 2, 3]   // 1 거래 · 2 업데이트 · 3 프로모션
+    var myEmails: [String] = []           // 내 주소(이 주소에서 온 메일은 띄우지 않음, 보낸편지함은 따로 거른다)
+    // 메일 [확인]으로 열 곳: "gmail"(Chrome 의 Gmail 웹, 2026-12-16 사용자 지시) 또는 "mail"(Apple Mail)
+    var mailOpenWith = "gmail"
+    var gmailAccount = ""                 // 비우면 Mail 보낸편지함의 보낸 사람 주소로 찾는다
     var bubbleSeconds = 7.0               // 버블이 떠 있는 시간(초)
     var bubbleMax = 4                     // 모니터마다 동시에 보일 버블 수
     var bubbleOnMainScreen = true         // 주 모니터(macOS 배너가 뜨는 곳)에도 버블을 띄울지
@@ -166,14 +195,25 @@ struct Config {
                 c.appColors[app] = s
             }
         }
-        // "sweepDirections": {"slack": "left", "kakao": "right", ...}
+        // "sweepDirections": {"slack": "left", "kakao": "right", "mail": "both", ...}
         if let v = j["sweepDirections"] as? [String: Any] {
             for (k, x) in v {
-                guard let app = NoteApp(rawValue: k.lowercased()), let d = (x as? String)?.lowercased(),
-                      d == "left" || d == "right" else { continue }
-                c.sweepLeft[app] = (d == "left")
+                guard let app = NoteApp(rawValue: k.lowercased()),
+                      let d = SweepDir(rawValue: (x as? String)?.lowercased() ?? "") else { continue }
+                c.sweepDir[app] = d
             }
         }
+        if let v = j["mailEnabled"] as? Bool { c.mailEnabled = v }
+        if let v = num("mailPollInterval") { c.mailPollInterval = max(0.5, v) }
+        if let v = num("mailMaxAgeMinutes") { c.mailMaxAgeMinutes = max(1, v) }
+        // "mailBubbleCategories": ["transactions", "updates", "promotions"]
+        if let v = j["mailBubbleCategories"] as? [String] {
+            let names = ["primary": 0, "transactions": 1, "updates": 2, "promotions": 3]
+            c.mailBubbleCategories = Set(v.compactMap { names[$0.lowercased()] })
+        }
+        if let v = j["myEmails"] as? [String] { c.myEmails = v }
+        if let v = (j["mailOpenWith"] as? String)?.lowercased(), v == "gmail" || v == "mail" { c.mailOpenWith = v }
+        if let v = j["gmailAccount"] as? String { c.gmailAccount = v }
         if let v = num("bubbleSeconds") { c.bubbleSeconds = max(1, v) }
         if let v = num("bubbleMax") { c.bubbleMax = max(1, Int(v)) }
         if let v = j["bubbleOnMainScreen"] as? Bool { c.bubbleOnMainScreen = v }
@@ -223,7 +263,7 @@ final class Watcher {
         }
         sqlite3_busy_timeout(db, 300)
         // 식별자는 앱이 등록한 대소문자가 그대로 남으므로 lower() 로 맞춘다
-        let apps = NoteApp.allCases
+        let apps = NoteApp.allCases.filter { $0.viaNotifications }
         let holes = apps.map { _ in "?" }.joined(separator: ", ")
         let sql = """
         SELECT hex(r.uuid), r.data, COALESCE(r.delivered_date, r.request_date, 0) AS t, lower(a.identifier)
@@ -306,6 +346,260 @@ final class Watcher {
     }
 }
 
+// MARK: - 메일 색인 읽기
+
+/// Apple Mail 의 메일 색인(~/Library/Mail/V*/MailData/Envelope Index, SQLite)에서 새로 들어온 메일을 찾는다.
+/// macOS 알림 설정과 상관없이 잡을 수 있고, 보낸 사람·제목·요약·Message-ID 가 다 들어 있다.
+/// 실측(2026-12-16, Gmail 계정): 메일은 모두 '[Gmail]/전체보관함' 행으로 한 번 들어가고
+/// 받은편지함·보낸편지함·중요 같은 메일함은 `labels` 표로 붙는다. 다른 IMAP 계정은 메일함에 직접 들어간다.
+/// 그래서 '보낸편지함·임시보관함·스팸·휴지통·보낼 편지함'에 속한 메일은 행의 메일함과 라벨 둘 다 보고 거른다.
+final class MailWatcher {
+    private var baseline: Int64?                // 이 ROWID 까지는 처리했다
+    private var firstSeen: [Int64: Date] = [:]  // 라벨·분류가 붙을 시간을 주려고 처음 본 시각을 둔다
+    private var alertedIDs = Set<String>()      // 같은 메일이 다른 메일함으로 옮겨져 새 행이 생겨도 두 번 띄우지 않는다
+    private(set) var lastError: String?
+    /// 행을 처음 본 뒤 이만큼 기다렸다 처리한다 — 라벨·분류가 행보다 조금 늦게 기록된다
+    let settleSeconds: Double
+    /// 점검용: 기준점을 '맨 끝에서 back 통 앞'으로 잡는다(--mail-recent)
+    private let startBack: Int64?
+    /// 점검용: 이미 읽은 메일도 판별한다
+    private let includeRead: Bool
+
+    init(settleSeconds: Double = 2.0, startBack: Int64? = nil, includeRead: Bool = false) {
+        self.settleSeconds = settleSeconds
+        self.startBack = startBack
+        self.includeRead = includeRead
+    }
+
+    static func indexPath() -> String? {
+        let root = home + "/Library/Mail"
+        let vs = ((try? FileManager.default.contentsOfDirectory(atPath: root)) ?? [])
+            .filter { $0.hasPrefix("V") && Int($0.dropFirst()) != nil }
+            .sorted { Int($0.dropFirst())! > Int($1.dropFirst())! }
+        for v in vs {
+            let p = "\(root)/\(v)/MailData/Envelope Index"
+            if FileManager.default.fileExists(atPath: p) { return p }
+        }
+        return nil
+    }
+
+    /// 거를 메일함 이름(주소 마지막 조각, 한글은 NFC 로 맞춰 비교)
+    private static let skipBoxes: Set<String> = [
+        "보낸편지함", "sent", "sent messages", "sent mail", "sent items",
+        "임시보관함", "drafts", "draft",
+        "스팸함", "spam", "junk", "junk e-mail", "정크",
+        "휴지통", "trash", "deleted messages", "deleted items", "bin",
+        "outbox", "sendlater",
+    ]
+
+    /// message://%3C메시지ID%3E — Mail 이 그 메일을 바로 연다(실측 2026-12-16: 메일 창이 따로 뜬다)
+    static func messageURL(_ messageID: String) -> URL? {
+        let bare = messageID.trimmingCharacters(in: CharacterSet(charactersIn: "<> "))
+        guard !bare.isEmpty else { return nil }
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~@!$&'()*+,;=")
+        return bare.addingPercentEncoding(withAllowedCharacters: allowed).flatMap { URL(string: "message://%3C" + $0 + "%3E") }
+    }
+
+    /// Mail 에 연결된 내 주소 — 보낸편지함 메일에서 가장 많이 보낸 사람(실측: Gmail 계정 하나)
+    static func accountEmail() -> String? {
+        guard let path = indexPath() else { return nil }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { sqlite3_close(db); return nil }
+        defer { sqlite3_close(db) }
+        var sent = [Int64]()
+        var st: OpaquePointer?
+        if sqlite3_prepare_v2(db, "SELECT ROWID, url FROM mailboxes", -1, &st, nil) == SQLITE_OK {
+            while sqlite3_step(st) == SQLITE_ROW {
+                let url = sqlite3_column_text(st, 1).map { String(cString: $0) } ?? ""
+                let last = url.split(separator: "/").last.map(String.init) ?? ""
+                let name = (last.removingPercentEncoding ?? last).precomposedStringWithCanonicalMapping.lowercased()
+                if ["보낸편지함", "sent", "sent messages", "sent mail", "sent items"].contains(name) {
+                    sent.append(sqlite3_column_int64(st, 0))
+                }
+            }
+        }
+        sqlite3_finalize(st)
+        guard !sent.isEmpty else { return nil }
+        let ids = sent.map(String.init).joined(separator: ",")
+        let sql = """
+        SELECT a.address FROM messages m JOIN addresses a ON a.ROWID = m.sender
+        WHERE m.mailbox IN (\(ids)) OR m.ROWID IN (SELECT message_id FROM labels WHERE mailbox_id IN (\(ids)))
+        GROUP BY lower(a.address) ORDER BY count(*) DESC LIMIT 1
+        """
+        guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(st) }
+        return sqlite3_step(st) == SQLITE_ROW ? sqlite3_column_text(st, 0).map { String(cString: $0) } : nil
+    }
+
+    /// 시험용: 가장 최근에 받은 메일(보낸·임시·스팸·휴지통 제외)의 Message-ID
+    static func latestIncomingID() -> String? {
+        guard let path = indexPath() else { return nil }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { sqlite3_close(db); return nil }
+        defer { sqlite3_close(db) }
+        var skip = Set<Int64>()
+        var st: OpaquePointer?
+        if sqlite3_prepare_v2(db, "SELECT ROWID, url FROM mailboxes", -1, &st, nil) == SQLITE_OK {
+            while sqlite3_step(st) == SQLITE_ROW {
+                let url = sqlite3_column_text(st, 1).map { String(cString: $0) } ?? ""
+                let last = url.split(separator: "/").last.map(String.init) ?? ""
+                let name = (last.removingPercentEncoding ?? last).precomposedStringWithCanonicalMapping.lowercased()
+                if skipBoxes.contains(name) { skip.insert(sqlite3_column_int64(st, 0)) }
+            }
+        }
+        sqlite3_finalize(st)
+        let sql = """
+        SELECT m.mailbox, COALESCE(g.message_id_header, ''),
+               (SELECT group_concat(l.mailbox_id) FROM labels l WHERE l.message_id = m.ROWID)
+        FROM messages m LEFT JOIN message_global_data g ON g.ROWID = m.global_message_id
+        WHERE m.deleted = 0 ORDER BY m.date_received DESC LIMIT 50
+        """
+        guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(st) }
+        while sqlite3_step(st) == SQLITE_ROW {
+            let box = sqlite3_column_int64(st, 0)
+            let labels = (sqlite3_column_text(st, 2).map { String(cString: $0) } ?? "").split(separator: ",").compactMap { Int64($0) }
+            if skip.contains(box) || labels.contains(where: { skip.contains($0) }) { continue }
+            let id = sqlite3_column_text(st, 1).map { String(cString: $0) } ?? ""
+            if !id.isEmpty { return id }
+        }
+        return nil
+    }
+
+    func poll(cfg: Config) -> [AlertNote] {
+        guard let path = MailWatcher.indexPath() else {
+            lastError = "메일 색인을 찾지 못함(~/Library/Mail/V*/MailData/Envelope Index)"
+            return []
+        }
+        var db: OpaquePointer?
+        let rc = sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil)
+        defer { sqlite3_close(db) }
+        guard rc == SQLITE_OK else {
+            lastError = "메일 색인 열기 실패(\(rc)): " + String(cString: sqlite3_errmsg(db))
+            return []
+        }
+        sqlite3_busy_timeout(db, 300)
+        func rows(_ sql: String, bind: ((OpaquePointer?) -> Void)? = nil, each: (OpaquePointer?) -> Bool) -> Bool {
+            var st: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else {
+                lastError = "메일 색인 읽기 실패: " + String(cString: sqlite3_errmsg(db))
+                return false
+            }
+            defer { sqlite3_finalize(st) }
+            bind?(st)
+            while sqlite3_step(st) == SQLITE_ROW { if !each(st) { break } }
+            return true
+        }
+        func text(_ st: OpaquePointer?, _ i: Int32) -> String {
+            sqlite3_column_text(st, i).map { String(cString: $0) } ?? ""
+        }
+
+        // 처음 읽을 때는 지금까지의 메일을 기준점으로만 삼는다(시작 전 메일은 띄우지 않는다)
+        if baseline == nil {
+            var top: Int64 = 0
+            guard rows("SELECT COALESCE(MAX(ROWID), 0) FROM messages", each: { top = sqlite3_column_int64($0, 0); return false })
+            else { return [] }
+            baseline = top - (startBack ?? 0)
+            lastError = nil
+            log("메일 감시 시작 — 색인 \(path), 기준 ROWID \(baseline!)")
+            if startBack == nil { return [] }
+        }
+
+        // 거를 메일함 번호
+        var skip = Set<Int64>()
+        _ = rows("SELECT ROWID, url FROM mailboxes") { st in
+            let url = text(st, 1)
+            let last = (url.split(separator: "/").last.map(String.init) ?? "")
+            let name = (last.removingPercentEncoding ?? last).precomposedStringWithCanonicalMapping.lowercased()
+            if MailWatcher.skipBoxes.contains(name) { skip.insert(sqlite3_column_int64(st, 0)) }
+            return true
+        }
+
+        struct Row {
+            var id: Int64, box: Int64, flags: Int64, deleted: Int64, received: Double
+            var address: String, name: String, subject: String, summary: String
+            var category: Int?, messageID: String, labels: [Int64]
+        }
+        var found: [Row] = []
+        let sql = """
+        SELECT m.ROWID, m.mailbox, m.flags, m.deleted, COALESCE(m.date_received, 0),
+               COALESCE(a.address, ''), COALESCE(a.comment, ''),
+               COALESCE(m.subject_prefix, '') || COALESCE(s.subject, ''), COALESCE(su.summary, ''),
+               g.model_category, COALESCE(g.message_id_header, ''),
+               (SELECT group_concat(l.mailbox_id) FROM labels l WHERE l.message_id = m.ROWID)
+        FROM messages m
+        LEFT JOIN addresses a ON a.ROWID = m.sender
+        LEFT JOIN subjects s ON s.ROWID = m.subject
+        LEFT JOIN summaries su ON su.ROWID = m.summary
+        LEFT JOIN message_global_data g ON g.ROWID = m.global_message_id
+        WHERE m.ROWID > ? ORDER BY m.ROWID LIMIT 300
+        """
+        let base = baseline!
+        let ok = rows(sql, bind: { sqlite3_bind_int64($0, 1, base) }) { st in
+            found.append(Row(
+                id: sqlite3_column_int64(st, 0), box: sqlite3_column_int64(st, 1),
+                flags: sqlite3_column_int64(st, 2), deleted: sqlite3_column_int64(st, 3),
+                received: sqlite3_column_double(st, 4),
+                address: text(st, 5), name: text(st, 6), subject: text(st, 7), summary: text(st, 8),
+                category: sqlite3_column_type(st, 9) == SQLITE_NULL ? nil : Int(sqlite3_column_int(st, 9)),
+                messageID: text(st, 10),
+                labels: text(st, 11).split(separator: ",").compactMap { Int64($0) }))
+            return true
+        }
+        guard ok else { return [] }
+        lastError = nil
+
+        var out: [AlertNote] = []
+        let now = Date()
+        let mine = Set(cfg.myEmails.map { $0.lowercased() })
+        for r in found where firstSeen[r.id] == nil { firstSeen[r.id] = now }
+        for r in found {
+            // 갓 생긴 행은 라벨·분류가 붙을 때까지 조금 기다린다(뒤의 행도 순서대로 기다린다)
+            if now.timeIntervalSince(firstSeen[r.id] ?? now) < settleSeconds { break }
+            firstSeen[r.id] = nil
+            baseline = r.id
+
+            let why: String?
+            let age = now.timeIntervalSince1970 - r.received
+            if r.deleted != 0 || r.flags & 2 != 0 { why = "지운 메일" }
+            else if r.flags & 1 != 0 && !includeRead { why = "이미 읽음" }
+            else if skip.contains(r.box) || r.labels.contains(where: { skip.contains($0) }) { why = "보낸·임시·스팸·휴지통" }
+            else if mine.contains(r.address.lowercased()) { why = "내 주소에서 보냄" }
+            else if age > cfg.mailMaxAgeMinutes * 60 { why = "받은 지 \(Int(age / 60))분 지난 메일" }
+            else if !r.messageID.isEmpty && alertedIDs.contains(r.messageID) { why = "이미 알린 메일" }
+            else { why = nil }
+            if let why {
+                log("[Mail/건너뜀] ROWID \(r.id) — \(why)")
+                continue
+            }
+            if !r.messageID.isEmpty { alertedIDs.insert(r.messageID) }
+
+            var n = AlertNote(uuid: "mail-\(r.id)", app: .mail)
+            n.title = r.name.isEmpty ? r.address : r.name
+            let summary = r.summary.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespaces)
+            n.body = summary.isEmpty ? r.subject : r.subject + "\n" + summary
+            if let u = MailWatcher.messageURL(r.messageID) { n.iden = u.absoluteString }
+            if !r.messageID.isEmpty { n.extra["msgid"] = r.messageID }
+            n.extra["category"] = r.category.map(String.init) ?? "없음"
+            n.extra["from"] = r.address
+            n.extra["labels"] = r.labels.map(String.init).joined(separator: ",")
+            out.append(n)
+        }
+        // 한꺼번에 너무 많이 들어오면(동기화·재색인) 낱낱이 띄우지 않고 한 장으로 묶는다
+        if out.count > 5 && startBack == nil {
+            log("[Mail] 새 메일 \(out.count)통이 한꺼번에 들어옴 → 버블 하나로 묶음")
+            var n = AlertNote(uuid: "mail-batch-\(UUID().uuidString)", app: .mail)
+            n.title = "새 메일 \(out.count)통"
+            n.body = out.prefix(3).map { $0.title }.joined(separator: ", ") + " 외"
+            n.extra["batch"] = "1"
+            return [n]
+        }
+        return out
+    }
+}
+
 // MARK: - 분류
 
 enum Kind: String {
@@ -326,6 +620,8 @@ func slackChannelID(in s: String) -> String? {
 }
 
 func classify(_ n: AlertNote, _ cfg: Config) -> (Kind, String) {
+    // 메일은 본문에 내 이름이 흔히 들어 있어('홍길동 님께') 이름 감지를 건너뛰고 따로 나눈다
+    if n.app == .mail { return classifyMail(n, cfg) }
     let text = [n.title, n.subtitle, n.body].joined(separator: "\n").lowercased()
     // 내 이름·내 ID 가 보이면 앱과 무관하게 태그로 본다.
     // 사용자 ID 는 제목·부제·본문에서만 찾는다 (식별자 쪽에는 받는 사람으로 늘 들어 있을 수 있다)
@@ -343,7 +639,18 @@ func classify(_ n: AlertNote, _ cfg: Config) -> (Kind, String) {
     case .discord: return classifyDiscord(n, cfg)
     case .kakao: return classifyKakao(n, cfg)
     case .chatplus: return classifyChatPlus(n, cfg)
+    case .mail: return classifyMail(n, cfg)
     }
+}
+
+/// 메일: Apple Mail 이 매긴 분류(0 주요 · 1 거래 · 2 업데이트 · 3 프로모션, 실측 2026-12-16)로 나눈다.
+/// '주요'와 분류 없음은 양쪽 빛줄기(.dm), 설정의 mailBubbleCategories(기본 거래·업데이트·프로모션)는 버블.
+func classifyMail(_ n: AlertNote, _ cfg: Config) -> (Kind, String) {
+    if n.extra["batch"] != nil { return (.activity, "한꺼번에 들어온 메일 묶음") }
+    let names = [0: "주요", 1: "거래", 2: "업데이트", 3: "프로모션"]
+    guard let c = Int(n.extra["category"] ?? "") else { return (.dm, "분류 없음 → 새 메일") }
+    let name = names[c] ?? "분류 \(c)"
+    return cfg.mailBubbleCategories.contains(c) ? (.activity, "Mail 분류 '\(name)'") : (.dm, "Mail 분류 '\(name)'")
 }
 
 func classifySlack(_ n: AlertNote, _ cfg: Config) -> (Kind, String) {
@@ -408,6 +715,7 @@ struct AlertTarget {
     var channelID: String?    // Slack: 알림 식별자에서 찾은 채널 ID
     var switchName: String    // Slack: 채널 ID 가 없을 때 빠른 전환(⌘K)에 입력할 이름
     var url: URL?             // 알림 안에 바로 열 수 있는 주소가 있을 때 (Discord 등)
+    var mailID: String? = nil // 메일: Message-ID 헤더
 }
 
 /// 알림 원본 필드에서 바로 열 수 있는 주소를 찾는다 (Discord 가 채널 주소를 넣어 주는 경우)
@@ -417,6 +725,7 @@ func deepLink(in n: AlertNote) -> URL? {
     case .discord: prefixes = ["discord://", "https://discord.com/channels/", "https://discordapp.com/channels/"]
     case .kakao: prefixes = ["kakaotalk://"]
     case .chatplus: prefixes = ["chattingplus://"]   // 앱이 등록한 스킴. 알림에 실린 것은 아직 못 봤다
+    case .mail: prefixes = ["message://"]            // MailWatcher 가 Message-ID 로 만들어 둔다
     case .slack: prefixes = []          // Slack 은 채널 ID 로 주소를 직접 만든다
     }
     guard !prefixes.isEmpty else { return nil }
@@ -439,7 +748,8 @@ func target(for n: AlertNote, kind: Kind) -> AlertTarget {
     return AlertTarget(app: n.app,
                        channelID: n.app == .slack ? slackChannelID(in: ids) : nil,
                        switchName: name,
-                       url: deepLink(in: n))
+                       url: deepLink(in: n),
+                       mailID: n.extra["msgid"])
 }
 
 /// 알림이 가리키는 대화를 해당 앱에서 연다
@@ -452,6 +762,10 @@ func openTarget(_ t: AlertTarget, cfg: Config) {
         activateApp(.slack)
         return
     }
+    if t.app == .mail {
+        openMail(t.mailID, cfg: cfg)
+        return
+    }
     // 알림 안에 바로 열 수 있는 주소가 있으면 그것부터 쓴다
     if let url = t.url {
         log("이동: \(url.absoluteString)")
@@ -461,6 +775,69 @@ func openTarget(_ t: AlertTarget, cfg: Config) {
     // 카카오톡·Discord·채팅+ 는 특정 대화를 가리키는 공개 주소가 없어 앱만 앞으로 가져온다
     log("이동: \(t.app.label) 을(를) 앞으로 가져옴 (\(t.switchName))")
     bringForward(t.app)
+}
+
+/// 메일 [확인]: 기본은 Chrome 의 Gmail 웹에서 그 메일을 찾아 연다(rfc822msgid: 검색 — 그 메일 하나가 결과로 뜬다).
+/// 설정 mailOpenWith 가 "mail" 이면 Apple Mail 로 연다(message:// — 메일 창이 따로 뜬다).
+@MainActor
+func openMail(_ messageID: String?, cfg: Config) {
+    let bare = (messageID ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "<> "))
+    if cfg.mailOpenWith == "mail" {
+        if let u = MailWatcher.messageURL(bare) {
+            log("이동: Mail 에서 메일 열기")
+            NSWorkspace.shared.open(u)
+        } else {
+            activateApp(.mail)
+        }
+        return
+    }
+    let account = cfg.gmailAccount.isEmpty ? (MailWatcher.accountEmail() ?? "") : cfg.gmailAccount
+    var allowed = CharacterSet.alphanumerics
+    allowed.insert(charactersIn: "-._~@")
+    // 계정은 authuser 로 고른다 — 경로에 주소를 넣는 /mail/u/<주소>/ 는 404 가 났다(실측 2026-12-16)
+    let who = account.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+    var s = "https://mail.google.com/mail/" + (who.isEmpty ? "u/0/" : "?authuser=\(who)")
+    if !bare.isEmpty, let q = ("rfc822msgid:" + bare).addingPercentEncoding(withAllowedCharacters: allowed) {
+        s += "#search/" + q
+    } else {
+        s += "#inbox"
+    }
+    guard let url = URL(string: s) else { return }
+    log("이동: Gmail 웹(\(account.isEmpty ? "계정 모름" : account))에서 메일 찾기")
+    openInChrome(url, account: account)
+}
+
+/// 그 Google 계정으로 로그인된 Chrome 프로필에서 연다(~/.claude/tools/open_in_chrome.py 와 같은 방식).
+/// 맞는 프로필이 없거나 Chrome 이 없으면 기본 브라우저로 연다.
+@MainActor
+func openInChrome(_ url: URL, account: String) {
+    let chrome = URL(fileURLWithPath: "/Applications/Google Chrome.app")
+    let statePath = home + "/Library/Application Support/Google/Chrome/Local State"
+    guard FileManager.default.fileExists(atPath: chrome.path),
+          let d = FileManager.default.contents(atPath: statePath),
+          let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+          let prof = j["profile"] as? [String: Any],
+          let cache = prof["info_cache"] as? [String: Any],
+          let dir = cache.first(where: { (($0.value as? [String: Any])?["user_name"] as? String)?.lowercased() == account.lowercased() })?.key
+    else {
+        log("  → \(account) Chrome 프로필을 못 찾아 기본 브라우저로 엶")
+        NSWorkspace.shared.open(url)
+        return
+    }
+    let running = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome").isEmpty
+    if running && (prof["last_used"] as? String) == dir {
+        // 이미 그 프로필을 쓰는 중이면 켜진 Chrome 에 주소만 넘긴다(새 프로세스 없음)
+        NSWorkspace.shared.open([url], withApplicationAt: chrome, configuration: NSWorkspace.OpenConfiguration())
+        return
+    }
+    // 다른 프로필이 마지막이면 프로필을 지정해 연다. 켜져 있으면 -n 으로 띄운 짧은 프로세스가 켜진 Chrome 에 넘기고 끝난다.
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    p.arguments = (running ? ["-n"] : []) + ["-a", chrome.path, "--args", "--profile-directory=\(dir)", url.absoluteString]
+    do { try p.run() } catch {
+        log("  → Chrome 실행 실패(\(error.localizedDescription)) — 기본 브라우저로 엶")
+        NSWorkspace.shared.open(url)
+    }
 }
 
 /// [확인]으로 앱을 앞으로 가져온다. 채팅+ 는 마지막에 보던 대화가 그대로 뜨므로 기본 화면(대화 목록)으로 되돌린다
@@ -595,7 +972,6 @@ enum ChatPlusHome {
         again(presses + 1, wait: 0.7)
     }
 }
-
 
 // MARK: - 화면 도우미
 
@@ -742,6 +1118,12 @@ final class Sweep {
         let gen = generation
         let screens = NSScreen.screens
         guard !screens.isEmpty else { return }
+        let dir = cfg.sweepDir[app] ?? app.defaultSweep
+        if dir == .both {
+            runConverge(app: app, kind: kind, title: title, subtitle: subtitle, body: body, cfg: cfg,
+                        gen: gen, onConfirm: onConfirm)
+            return
+        }
 
         // 도착점: 보이는 그 앱의 창. 없으면 노트북 화면 가운데.
         let appWin = appWindowRect(app)
@@ -751,7 +1133,7 @@ final class Sweep {
         let ti = sorted.firstIndex(of: target) ?? 0
         // 방향은 앱마다 정해져 있다(Slack 왼쪽, 카카오톡·Discord 오른쪽). 왼쪽으로 가면 오른쪽 끝 모니터에서,
         // 오른쪽으로 가면 왼쪽 끝 모니터에서 출발해 앱 창까지 온다 (지금 배치: 왼쪽 노트북 · Dell · 오른쪽 MSI)
-        let movingLeft = cfg.sweepLeft[app] ?? app.defaultSweepLeft
+        let movingLeft = dir == .left
         let path = movingLeft ? Array(sorted[ti...]) : Array(sorted[...ti])
         let startX = movingLeft ? path.map { $0.frame.maxX }.max()! : path.map { $0.frame.minX }.min()!
         // 앱 창 가운데까지 들어가 카드와 만난다 (창이 화면을 꽉 채워도 빛이 보이도록)
@@ -802,6 +1184,133 @@ final class Sweep {
                 guard let self, self.generation == gen else { return }
                 self.tearDown()
             }
+        }
+    }
+
+    /// 가운데 모니터: 모니터가 홀수 개면 한가운데, 짝수 개면 주 모니터(메뉴 막대가 있는 곳)
+    /// (지금 배치: 왼쪽 노트북 · 가운데 Dell · 오른쪽 MSI → Dell)
+    static func centerScreen(_ sorted: [NSScreen]) -> NSScreen {
+        if sorted.count % 2 == 1 { return sorted[sorted.count / 2] }
+        return NSScreen.screens.first ?? sorted[0]
+    }
+
+    /// 양쪽 빛줄기(메일): 왼쪽 끝 모니터와 오른쪽 끝 모니터에서 동시에 빛이 출발해 가운데 모니터 한가운데서 만나고,
+    /// 만난 자리에서 빛이 퍼지며 카드가 뜬다(2026-12-16 사용자 지시). 도착할 앱 창이 없으므로 창 테두리는 없다.
+    private func runConverge(app: NoteApp, kind: Kind, title: String, subtitle: String, body: String, cfg: Config,
+                             gen: Int, onConfirm: @escaping () -> Void) {
+        let sorted = NSScreen.screens.sorted { $0.frame.minX < $1.frame.minX }
+        let center = Sweep.centerScreen(sorted)
+        let ci = sorted.firstIndex(of: center) ?? 0
+        let leftStart = sorted.first!.frame.minX
+        let rightStart = sorted.last!.frame.maxX
+        let endX = center.frame.midX
+        let color = cfg.color(for: app)
+        let dur = cfg.sweepSeconds
+        let hold = cfg.holdSeconds
+
+        let pairs = sorted.map { s -> (NSScreen, NSWindow) in
+            let w = makeOverlay(s)
+            w.orderFrontRegardless()
+            return (s, w)
+        }
+        windows = pairs.map { $0.1 }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            guard let self, self.generation == gen else { return }
+            let t0 = CACurrentMediaTime() + 0.05
+            for (i, (s, w)) in pairs.enumerated() {
+                let root = w.contentView!.layer!
+                let y = s.frame.height / 2
+                let toX = endX - s.frame.minX
+                // 왼쪽 빛(오른쪽으로 감): 왼쪽 끝 ~ 가운데 모니터
+                if i <= ci {
+                    let fromX = leftStart - s.frame.minX
+                    self.addTrail(to: root, width: s.frame.width, y: y, fromX: fromX, toX: toX, movingLeft: false,
+                                  color: color, t0: t0, dur: dur, hold: hold)
+                    self.addComet(to: root, y: y, fromX: fromX, toX: toX, movingLeft: false, color: color, t0: t0, dur: dur)
+                }
+                // 오른쪽 빛(왼쪽으로 감): 가운데 모니터 ~ 오른쪽 끝
+                if i >= ci {
+                    let fromX = rightStart - s.frame.minX
+                    self.addTrail(to: root, width: s.frame.width, y: y, fromX: fromX, toX: toX, movingLeft: true,
+                                  color: color, t0: t0, dur: dur, hold: hold)
+                    self.addComet(to: root, y: y, fromX: fromX, toX: toX, movingLeft: true, color: color, t0: t0, dur: dur)
+                }
+                if s == center {
+                    self.addBurst(to: root, at: CGPoint(x: toX, y: y), color: color, t0: t0 + dur - 0.12)
+                    self.showCard(center: NSPoint(x: center.frame.midX, y: center.frame.midY), app: app, kind: kind,
+                                  title: title, subtitle: subtitle, body: body, color: color,
+                                  delay: 0.05 + dur - 0.15, seconds: cfg.cardSeconds, gen: gen, onConfirm: onConfirm)
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05 + dur + hold + 0.9) { [weak self] in
+                guard let self, self.generation == gen else { return }
+                self.tearDown()
+            }
+        }
+    }
+
+    /// 두 빛이 만난 자리: 밝은 섬광 + 퍼져 나가는 고리 두 겹
+    private func addBurst(to root: CALayer, at p: CGPoint, color: NSColor, t0: CFTimeInterval) {
+        let outline = color.outlineColor
+        let flash = CALayer()
+        let d: CGFloat = 90
+        flash.bounds = CGRect(x: 0, y: 0, width: d, height: d)
+        flash.position = p
+        flash.cornerRadius = d / 2
+        flash.backgroundColor = color.isLight ? color.cgColor : NSColor.white.cgColor
+        flash.shadowColor = outline?.cgColor ?? color.cgColor
+        flash.shadowOpacity = 1
+        flash.shadowRadius = 40
+        flash.shadowOffset = .zero
+        flash.opacity = 0
+        root.addSublayer(flash)
+        let fo = CAKeyframeAnimation(keyPath: "opacity")
+        fo.values = [0, 1, 0]
+        fo.keyTimes = [0, 0.15, 1]
+        fo.beginTime = t0
+        fo.duration = 0.7
+        fo.fillMode = .both
+        fo.isRemovedOnCompletion = false
+        flash.add(fo, forKey: "fade")
+        let fs = CABasicAnimation(keyPath: "transform.scale")
+        fs.fromValue = 0.3
+        fs.toValue = 1.6
+        fs.beginTime = t0
+        fs.duration = 0.7
+        fs.fillMode = .both
+        fs.isRemovedOnCompletion = false
+        flash.add(fs, forKey: "grow")
+
+        for (k, delay) in [(0, 0.0), (1, 0.18)] {
+            let r: CGFloat = 60
+            let ring = CAShapeLayer()
+            ring.bounds = CGRect(x: -r, y: -r, width: 2 * r, height: 2 * r)
+            ring.position = p
+            ring.path = CGPath(ellipseIn: CGRect(x: -r, y: -r, width: 2 * r, height: 2 * r), transform: nil)
+            ring.fillColor = nil
+            ring.strokeColor = color.cgColor
+            ring.lineWidth = k == 0 ? 6 : 3
+            ring.shadowColor = outline?.cgColor ?? color.cgColor
+            ring.shadowOpacity = 1
+            ring.shadowRadius = 14
+            ring.shadowOffset = .zero
+            ring.opacity = 0
+            root.addSublayer(ring)
+            let grow = CABasicAnimation(keyPath: "transform.scale")
+            grow.fromValue = 0.2
+            grow.toValue = 5.5
+            let fade = CAKeyframeAnimation(keyPath: "opacity")
+            fade.values = [0, 1, 0]
+            fade.keyTimes = [0, 0.1, 1]
+            let g = CAAnimationGroup()
+            g.animations = [grow, fade]
+            g.beginTime = t0 + delay
+            g.duration = 1.1
+            g.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            g.fillMode = .both
+            g.isRemovedOnCompletion = false
+            ring.add(g, forKey: "burst")
         }
     }
 
@@ -1254,6 +1763,9 @@ final class App: NSObject, NSApplicationDelegate {
     private var stateItem: NSMenuItem!
     private var pauseItem: NSMenuItem!
     private let watcher = Watcher()
+    private let mailWatcher = MailWatcher()
+    private var mailTimer: Timer?
+    private var lastMailError: String?
     private let sweep = Sweep()
     private let bubbles = BubbleCenter()
     private var cfg = Config.load()
@@ -1292,6 +1804,28 @@ final class App: NSObject, NSApplicationDelegate {
         }
         tick()
         startKakaoBadgeWatch()
+        startMailWatch()
+    }
+
+    /// 메일 색인을 주기적으로 읽는다(알림 기록과 따로 돈다 — 색인이 커서 0.7초마다 읽을 까닭이 없다)
+    private func startMailWatch() {
+        mailTimer?.invalidate()
+        mailTimer = nil
+        guard cfg.mailEnabled else { return }
+        mailTimer = Timer.scheduledTimer(withTimeInterval: cfg.mailPollInterval, repeats: true) { _ in
+            MainActor.assumeIsolated { self.pollMail() }
+        }
+        pollMail()
+    }
+
+    private func pollMail() {
+        let notes = mailWatcher.poll(cfg: cfg)
+        if let e = mailWatcher.lastError {
+            if e != lastMailError { log("메일 오류: \(e)"); lastMailError = e }
+            return
+        }
+        lastMailError = nil
+        for n in notes { handle(n) }
     }
 
     /// 카카오톡 Dock 아이콘의 배지(안 읽은 수)를 2초마다 직접 읽는다(손쉬운 사용 권한 필요).
@@ -1360,8 +1894,10 @@ final class App: NSObject, NSApplicationDelegate {
         if stamp != cfgStamp {
             cfgStamp = stamp
             let old = cfg.pollInterval
+            let oldMail = (cfg.mailEnabled, cfg.mailPollInterval)
             cfg = Config.load()
             log("설정 다시 읽음 — 내 이름: \(cfg.myNames)")
+            if oldMail != (cfg.mailEnabled, cfg.mailPollInterval) { startMailWatch() }
             if cfg.pollInterval != old {
                 timer?.invalidate()
                 timer = Timer.scheduledTimer(withTimeInterval: cfg.pollInterval, repeats: true) { _ in
@@ -1412,7 +1948,13 @@ final class App: NSObject, NSApplicationDelegate {
             if demo {
                 // 시험 알림의 대화는 실제로 없으니 그 앱만 앞으로 가져온다
                 log("시험 [확인] — 실제라면 이동: 앱=\(n.app.label), 채널ID=\(t.channelID ?? "없음"), 이름=\(t.switchName)")
-                bringForward(n.app)
+                // 메일은 가짜 메일 대신 가장 최근 받은 메일을 열어 실제 [확인] 동작을 보인다
+                if n.app == .mail {
+                    log("시험 [확인] — 가장 최근 받은 메일을 엶")
+                    openMail(MailWatcher.latestIncomingID(), cfg: self.cfg)
+                } else {
+                    bringForward(n.app)
+                }
             } else {
                 openTarget(t, cfg: self.cfg)
             }
@@ -1443,6 +1985,13 @@ final class App: NSObject, NSApplicationDelegate {
         }
         let me = cfg.myNames.first ?? "나"
         switch (what, app) {
+        case ("activity", .mail):
+            // 메일의 버블은 거래·업데이트·프로모션 분류뿐이다
+            var n = note("쿠팡", "", "[광고] 이번 주 특가 안내\n지금 바로 확인해 보세요.")
+            n.extra["category"] = "3"
+            present(kind: .activity, note: n, demo: true)
+        case (_, .mail):
+            present(kind: .dm, note: note("홍길동", "", "회의 자료 검토 부탁드립니다\n안녕하세요, 내일 회의 전에 첨부한 자료를 한 번 봐 주실 수 있을까요?"), demo: true)
         case ("dm", .kakao):
             present(kind: .dm, note: note("홍길동", "", "잠깐 시간 되세요? 오늘 회의 자료 관련해서 여쭤볼 게 있어요."), demo: true)
         case ("dm", .discord):
@@ -1488,6 +2037,14 @@ final class App: NSObject, NSApplicationDelegate {
         for a in NoteApp.allCases {
             let parent = NSMenuItem(title: "시험: \(a.label)", action: nil, keyEquivalent: "")
             let sub = NSMenu()
+            if a == .mail {
+                // 메일은 태그가 없다: 새 메일(양쪽 빛줄기)과 분류 메일(버블)만
+                sub.addItem(demoItem("새 메일 효과 (양쪽 빛줄기)", app: a, what: "dm"))
+                sub.addItem(demoItem("거래·업데이트·프로모션 메일 버블", app: a, what: "activity"))
+                parent.submenu = sub
+                menu.addItem(parent)
+                continue
+            }
             sub.addItem(demoItem("태그 효과", app: a, what: "mention"))
             sub.addItem(demoItem(a == .slack ? "DM 효과" : "\(a.dmLabel) 효과", app: a, what: "dm"))
             sub.addItem(demoItem(a == .kakao ? "알림 꺼진 채팅방 버블" : a == .chatplus ? "광고 문자 버블" : "활동 버블",
@@ -1563,7 +2120,7 @@ var demoArg: String?
 if let i = args.firstIndex(of: "--demo") { demoArg = i + 1 < args.count ? args[i + 1] : "mention" }
 
 // 분류 규칙 점검 (카카오톡·Discord 알림 형식을 로그로 확인한 뒤 규칙을 맞출 때 쓴다):
-//   ChatAlert --classify <slack|kakao|discord|chatplus> "제목" "부제" "본문"
+//   ChatAlert --classify <slack|kakao|discord|chatplus> "제목" "부제" "본문"   (메일은 분류 번호로 나뉘어 해당 없음)
 if let i = args.firstIndex(of: "--classify") {
     let rest = Array(args.dropFirst(i + 1))
     let which = NoteApp(rawValue: rest.first?.lowercased() ?? "") ?? .slack
@@ -1582,6 +2139,32 @@ if let i = args.firstIndex(of: "--classify") {
 if args.contains("--chatplus-home") {
     MainActor.assumeIsolated { bringForward(.chatplus) }
     RunLoop.main.run(until: Date().addingTimeInterval(6))
+    exit(0)
+}
+
+// 메일 [확인] 점검: 가장 최근 받은 메일을 [확인]과 똑같이 연다
+//   ChatAlert --mail-open-latest
+if args.contains("--mail-open-latest") {
+    MainActor.assumeIsolated { openMail(MailWatcher.latestIncomingID(), cfg: Config.load()) }
+    RunLoop.main.run(until: Date().addingTimeInterval(1))
+    exit(0)
+}
+
+// 메일 판별 점검: 맨 끝 N 행을 새 메일처럼 판별해 보인다(받은 지 오래됐거나 읽은 것도 띄울 것으로 친다)
+//   ChatAlert --mail-recent 20
+if let i = args.firstIndex(of: "--mail-recent") {
+    let back = Int64(i + 1 < args.count ? args[i + 1] : "20") ?? 20
+    var cfg = Config.load()
+    cfg.mailMaxAgeMinutes = 1e9
+    let w = MailWatcher(settleSeconds: 0, startBack: back, includeRead: true)
+    let notes = w.poll(cfg: cfg)
+    if let e = w.lastError { print("오류: \(e)"); exit(1) }
+    for n in notes {
+        let (kind, why) = classify(n, cfg)
+        let how = kind == .activity ? "버블" : "양쪽 빛줄기"
+        print("\(n.uuid) → \(how) (\(why)) | 보낸이=\(n.title.prefix(12)) | 제목=\(n.body.split(separator: "\n").first.map { String($0.prefix(20)) } ?? "") | 열기=\(n.iden.isEmpty ? "없음" : "message://")")
+    }
+    print("새 메일로 칠 것 \(notes.count)통 (건너뛴 이유는 로그에)")
     exit(0)
 }
 
