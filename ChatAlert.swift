@@ -99,7 +99,7 @@ enum NoteApp: String, CaseIterable {
         case .kakao: return "확인 — 카카오톡 열기"
         case .discord: return "확인 — Discord 열기"
         case .chatplus: return "확인 — 채팅+ 열기"
-        case .mail: return "확인 — Gmail 열기"
+        case .mail: return "확인 — 메일 열기"
         }
     }
 
@@ -154,8 +154,8 @@ struct Config {
     // Apple Mail 분류 중 버블로 내릴 것 (나머지 '주요'·분류 없음은 양쪽 빛줄기)
     var mailBubbleCategories: Set<Int> = [1, 2, 3]   // 1 거래 · 2 업데이트 · 3 프로모션
     var myEmails: [String] = []           // 내 주소(이 주소에서 온 메일은 띄우지 않음, 보낸편지함은 따로 거른다)
-    // 메일 [확인]으로 열 곳: "gmail"(Chrome 의 Gmail 웹, 2026-12-16 사용자 지시) 또는 "mail"(Apple Mail)
-    var mailOpenWith = "gmail"
+    // 메일 [확인]으로 열 곳: "mail"(Apple Mail, 기본 — 2026-12-16 사용자 지시로 Gmail 에서 되돌림) 또는 "gmail"(Chrome 의 Gmail 웹)
+    var mailOpenWith = "mail"
     var gmailAccount = ""                 // 비우면 Mail 보낸편지함의 보낸 사람 주소로 찾는다
     var bubbleSeconds = 7.0               // 버블이 떠 있는 시간(초)
     var bubbleMax = 4                     // 모니터마다 동시에 보일 버블 수
@@ -777,8 +777,8 @@ func openTarget(_ t: AlertTarget, cfg: Config) {
     bringForward(t.app)
 }
 
-/// 메일 [확인]: 기본은 Chrome 의 Gmail 웹에서 그 메일을 찾아 연다(rfc822msgid: 검색 — 그 메일 하나가 결과로 뜬다).
-/// 설정 mailOpenWith 가 "mail" 이면 Apple Mail 로 연다(message:// — 메일 창이 따로 뜬다).
+/// 메일 [확인]: 기본은 Apple Mail 로 그 메일을 연다(message:// — 메일 창이 따로 뜬다).
+/// 설정 mailOpenWith 가 "gmail" 이면 Chrome 의 Gmail 웹에서 그 메일을 찾아 연다(rfc822msgid: 검색 — 그 메일 하나가 결과로 뜬다).
 @MainActor
 func openMail(_ messageID: String?, cfg: Config) {
     let bare = (messageID ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "<> "))

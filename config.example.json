@@ -40,6 +40,6 @@
   "mailMaxAgeMinutes": 30,
   "mailBubbleCategories": ["transactions", "updates", "promotions"],
   "myEmails": [],
-  "mailOpenWith": "gmail",
+  "mailOpenWith": "mail",
   "gmailAccount": ""
 }
