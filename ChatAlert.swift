@@ -716,6 +716,7 @@ struct AlertTarget {
     var switchName: String    // Slack: 채널 ID 가 없을 때 빠른 전환(⌘K)에 입력할 이름
     var url: URL?             // 알림 안에 바로 열 수 있는 주소가 있을 때 (Discord 등)
     var mailID: String? = nil // 메일: Message-ID 헤더
+    var subtitle = ""         // 카카오톡: 채팅방 창을 찾을 때 제목과 함께 맞춰 본다
 }
 
 /// 알림 원본 필드에서 바로 열 수 있는 주소를 찾는다 (Discord 가 채널 주소를 넣어 주는 경우)
@@ -749,7 +750,8 @@ func target(for n: AlertNote, kind: Kind) -> AlertTarget {
                        channelID: n.app == .slack ? slackChannelID(in: ids) : nil,
                        switchName: name,
                        url: deepLink(in: n),
-                       mailID: n.extra["msgid"])
+                       mailID: n.extra["msgid"],
+                       subtitle: n.subtitle)
 }
 
 /// 알림이 가리키는 대화를 해당 앱에서 연다
@@ -774,7 +776,7 @@ func openTarget(_ t: AlertTarget, cfg: Config) {
     }
     // 카카오톡·Discord·채팅+ 는 특정 대화를 가리키는 공개 주소가 없어 앱만 앞으로 가져온다
     log("이동: \(t.app.label) 을(를) 앞으로 가져옴 (\(t.switchName))")
-    bringForward(t.app)
+    bringForward(t.app, names: [t.switchName, t.subtitle])
 }
 
 /// 메일 [확인]: 기본은 Apple Mail 로 그 메일을 연다(message:// — 메일 창이 따로 뜬다).
@@ -842,10 +844,62 @@ func openInChrome(_ url: URL, account: String) {
 
 /// [확인]으로 앱을 앞으로 가져온다. 채팅+ 는 마지막에 보던 대화가 그대로 뜨므로 기본 화면(대화 목록)으로 되돌린다
 /// (2026-12-16 사용자 지시).
+/// 카카오톡은 채팅방마다 창이 따로라 마지막에 쓰던 방이 앞에 오므로, 알림 온 방(names)의 창을 올린다
+/// (없으면 목록 창, 2026-12-16 사용자 지시).
 @MainActor
-func bringForward(_ app: NoteApp) {
+func bringForward(_ app: NoteApp, names: [String] = []) {
     activateApp(app)
     if app == .chatplus { ChatPlusHome.reset() }
+    if app == .kakao { KakaoRoom.focus(names: names) }
+}
+
+/// 카카오톡: 알림 온 채팅방 창을 맨 앞으로. 실측(2026-12-16): 채팅방은 각각 AXStandardWindow 이고 창 제목이 방 이름
+/// (1:1 은 상대 이름 = 알림 제목, 단톡방은 '친구들 3명'처럼 뒤에 인원), 목록 창은 제목 '카카오톡'·식별자 'Main Window'.
+/// 단톡방 알림의 제목·부제 형식은 아직 못 봤다 — 제목·부제 둘 다 창 제목(인원 표시를 뗀 것)과 맞춰 본다.
+@MainActor
+enum KakaoRoom {
+    private static func attr(_ e: AXUIElement, _ k: String) -> CFTypeRef? {
+        var v: CFTypeRef?
+        return AXUIElementCopyAttributeValue(e, k as CFString, &v) == .success ? v : nil
+    }
+    /// '친구들 3명' → '친구들', '연구실 (7)' → '연구실'
+    private static func bare(_ s: String) -> String {
+        s.replacingOccurrences(of: "\\s*(\\d+명|\\(\\d+\\))$", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    static func focus(names: [String]) {
+        guard AXIsProcessTrusted() else { return }
+        let want = names.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        step(want: want, attempt: 0)
+    }
+
+    private static func step(want: [String], attempt: Int) {
+        guard let ra = NSRunningApplication.runningApplications(withBundleIdentifier: NoteApp.kakao.bundleID).first else { return }
+        // 앱이 앞으로 온 뒤에 올려야 macOS 의 활성화가 덮어쓰지 않는다
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == ra.processIdentifier else {
+            if attempt < 12 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { step(want: want, attempt: attempt + 1) }
+            } else {
+                log("카카오톡 창: 앱이 앞으로 오지 않아 건너뜀")
+            }
+            return
+        }
+        let ax = AXUIElementCreateApplication(ra.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax, 1.0)
+        let wins = (attr(ax, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+        let titled = wins.map { ($0, attr($0, kAXTitleAttribute) as? String ?? "") }
+        let room = titled.first { _, t in want.contains { $0 == t || bare($0) == bare(t) } }
+        let list = titled.first { w, t in (attr(w, kAXIdentifierAttribute) as? String) == "Main Window" || t == "카카오톡" }
+        guard let (win, title) = room ?? list else {
+            log("카카오톡 창: 올릴 창을 못 찾음")
+            return
+        }
+        AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+        AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+        log(room != nil ? "카카오톡 창: 알림 온 채팅방 '\(title)' 을 앞으로" : "카카오톡 창: 그 방 창이 없어 목록 창을 앞으로")
+    }
 }
 
 /// 채팅+ 를 기본 화면(대화 목록, 열린 대화 없음)으로 되돌린다 — 손쉬운 사용(AX)으로 앱 안 버튼을 누른다.
@@ -1880,7 +1934,7 @@ final class App: NSObject, NSApplicationDelegate {
                NSWorkspace.shared.frontmostApplication?.bundleIdentifier == NoteApp.kakao.bundleID { return }
             let close = self.bubbles.show(app: .kakao, title: "알림 꺼진 채팅방", subtitle: "",
                               body: "새 메시지 \(added)개 · 안 읽은 메시지 \(self.kakaoBadge ?? count)개",
-                              cfg: self.cfg, onConfirm: { activateApp(.kakao) })
+                              cfg: self.cfg, onConfirm: { bringForward(.kakao) })
             self.mutedBubbleCloser = (close, Date())
         }
     }
@@ -2146,6 +2200,15 @@ if let i = args.firstIndex(of: "--classify") {
 if args.contains("--chatplus-home") {
     MainActor.assumeIsolated { bringForward(.chatplus) }
     RunLoop.main.run(until: Date().addingTimeInterval(6))
+    exit(0)
+}
+
+// 카카오톡 [확인] 점검: 이름이 같은 채팅방 창(없으면 목록 창)을 앞으로 가져온다
+//   ChatAlert --kakao-room "형"
+if let i = args.firstIndex(of: "--kakao-room") {
+    let name = i + 1 < args.count ? args[i + 1] : ""
+    MainActor.assumeIsolated { bringForward(.kakao, names: [name]) }
+    RunLoop.main.run(until: Date().addingTimeInterval(4))
     exit(0)
 }
 
