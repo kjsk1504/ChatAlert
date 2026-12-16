@@ -460,8 +460,142 @@ func openTarget(_ t: AlertTarget, cfg: Config) {
     }
     // 카카오톡·Discord·채팅+ 는 특정 대화를 가리키는 공개 주소가 없어 앱만 앞으로 가져온다
     log("이동: \(t.app.label) 을(를) 앞으로 가져옴 (\(t.switchName))")
-    activateApp(t.app)
+    bringForward(t.app)
 }
+
+/// [확인]으로 앱을 앞으로 가져온다. 채팅+ 는 마지막에 보던 대화가 그대로 뜨므로 기본 화면(대화 목록)으로 되돌린다
+/// (2026-12-16 사용자 지시).
+@MainActor
+func bringForward(_ app: NoteApp) {
+    activateApp(app)
+    if app == .chatplus { ChatPlusHome.reset() }
+}
+
+/// 채팅+ 를 기본 화면(대화 목록, 열린 대화 없음)으로 되돌린다 — 손쉬운 사용(AX)으로 앱 안 버튼을 누른다.
+/// 채팅+ 는 Flutter 앱이라 앱에 AXManualAccessibility 를 켜야 화면 요소가 AX 트리에 나온다.
+/// 실측(2026-12-16, 채팅+ 1.6.0):
+///   - 대화 영역 그룹의 설명(AXDescription)이 기본 화면이면 "선택된 대화가 없어요.", 대화가 열려 있으면 "이름⏎번호".
+///   - 좁은 창(폭 384): 대화가 목록을 대신 차지하고 왼쪽 위(창 기준 x=10, y=42, 40×40)의 '<' 로 목록에 돌아간다.
+///   - 넓은 창(폭 768, 목록+대화 2단): 대화 쪽에 '<' 가 없다. 목록 오른쪽 끝(x=364, y=42, 약 20×40)의 접기 버튼을
+///     누르면 좁아지면서 선택이 풀린다 → 같은 버튼으로 다시 넓힌다(넓힌 직후는 "선택된 대화가 없어요.").
+///   - 기본 화면은 '넓은 2단 + 대화 없음'으로 맞춘다(2026-12-16 사용자 지시) — 좁은 창이면 마지막에 넓힌다.
+///   - 앱이 앞에 있지 않으면 누름이 바로 처리되지 않는다 → 앱이 앞으로 온 뒤에 누른다.
+///   - Esc 키로는 대화가 닫히지 않는다.
+@MainActor
+enum ChatPlusHome {
+    static let emptyPage = "선택된 대화가 없어요."
+
+    private static func attr(_ e: AXUIElement, _ k: String) -> CFTypeRef? {
+        var v: CFTypeRef?
+        return AXUIElementCopyAttributeValue(e, k as CFString, &v) == .success ? v : nil
+    }
+    private static func kids(_ e: AXUIElement) -> [AXUIElement] { (attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? [] }
+    private static func role(_ e: AXUIElement) -> String { attr(e, kAXRoleAttribute) as? String ?? "" }
+    private static func frame(_ e: AXUIElement) -> CGRect {
+        var p = CGPoint.zero, s = CGSize.zero
+        if let v = attr(e, kAXPositionAttribute) { AXValueGetValue(v as! AXValue, .cgPoint, &p) }
+        if let v = attr(e, kAXSizeAttribute) { AXValueGetValue(v as! AXValue, .cgSize, &s) }
+        return CGRect(origin: p, size: s)
+    }
+    /// 창 루트 그룹 아래에서 설명이 붙은 첫 그룹 = 대화 영역(또는 빈 안내)
+    private static func pageGroup(_ e: AXUIElement, depth: Int = 0) -> AXUIElement? {
+        if depth > 0, role(e) == "AXGroup", let d = attr(e, kAXDescriptionAttribute) as? String, !d.isEmpty { return e }
+        if depth > 40 { return nil }
+        for c in kids(e) { if let f = pageGroup(c, depth: depth + 1) { return f } }
+        return nil
+    }
+    /// 창 기준 위치·크기 조건에 맞는 첫 버튼
+    private static func button(in e: AXUIElement, window w: CGRect, _ ok: (CGRect) -> Bool, depth: Int = 0) -> AXUIElement? {
+        if role(e) == "AXButton" {
+            let f = frame(e)
+            if ok(f.offsetBy(dx: -w.minX, dy: -w.minY)) { return e }
+        }
+        if depth > 40 { return nil }
+        for c in kids(e) { if let b = button(in: c, window: w, ok, depth: depth + 1) { return b } }
+        return nil
+    }
+    /// 접기·펴기 버튼: 목록 오른쪽 끝의 가는 버튼
+    private static func toggle(in e: AXUIElement, window w: CGRect) -> AXUIElement? {
+        button(in: e, window: w) { r in r.width <= 30 && r.height >= 30 && r.minY < 100 && r.minX > 300 && r.minX < 420 }
+    }
+
+    /// 앱을 앞으로 가져온 직후 부른다. 0.3초마다 상태를 보고 한 단계씩 누른다(최대 약 4초).
+    static func reset() {
+        guard AXIsProcessTrusted() else {
+            log("채팅+ 기본 화면: 손쉬운 사용 권한이 없어 건너뜀")
+            return
+        }
+        step(attempt: 0, presses: 0)
+    }
+
+    private static var lastSeen = ""   // 마지막으로 본 상태(시간이 다 됐을 때 로그에 남긴다)
+
+    private static func step(attempt: Int, presses: Int) {
+        if attempt == 0 { lastSeen = "아직 못 봄" }
+        // 누른 뒤에는 화면이 바뀔 시간을 넉넉히 준다 — 바뀌기 전에 또 누르면 두 번 뒤로 간다
+        func again(_ presses: Int, wait: Double = 0.3) {
+            guard attempt < 14 else {
+                log("채팅+ 기본 화면: 시간 안에 되돌리지 못함 (누름 \(presses)번, 마지막 상태: \(lastSeen))")
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
+                step(attempt: attempt + 1, presses: presses)
+            }
+        }
+        guard let ra = NSRunningApplication.runningApplications(withBundleIdentifier: NoteApp.chatplus.bundleID).first else {
+            lastSeen = "채팅+ 가 실행 중이 아님"
+            return again(presses)
+        }
+        let ax = AXUIElementCreateApplication(ra.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax, 1.0)
+        AXUIElementSetAttributeValue(ax, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        // 앱이 앞에 와야 Flutter 가 누름을 처리한다
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == ra.processIdentifier else {
+            lastSeen = "채팅+ 가 앞에 오지 않음(맨 앞: \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"))"
+            return again(presses)
+        }
+        let wins = (attr(ax, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+        guard let win = wins.first(where: { (attr($0, kAXTitleAttribute) as? String) == "채팅+" }) ?? wins.first,
+              let root = kids(win).first(where: { role($0) == "AXGroup" }),
+              let page = pageGroup(root) else {
+            lastSeen = "화면 요소를 못 읽음"
+            return again(presses)    // 화면 요소가 아직 안 만들어졌다
+        }
+        let wf = frame(win)
+        let wide = wf.width > 500
+        let desc = attr(page, kAXDescriptionAttribute) as? String ?? ""
+        lastSeen = "\(desc == emptyPage ? "목록" : "대화 '" + String(desc.prefix(8)).replacingOccurrences(of: "\n", with: " ") + "'"), 폭 \(Int(wf.width))"
+        if desc == emptyPage {
+            // 좁은 창이면 2단으로 넓힌다(넓힌 직후도 대화 없음)
+            if !wide, presses < 4, let t = toggle(in: root, window: wf) {
+                log("채팅+ 기본 화면: [\(lastSeen)] 2단으로 넓힘")
+                AXUIElementPerformAction(t, kAXPressAction as CFString)
+                return again(presses + 1, wait: 0.7)
+            }
+            log(presses == 0 ? "채팅+ 기본 화면: 이미 기본 화면" : "채팅+ 기본 화면으로 되돌림 (누름 \(presses)번)")
+            return
+        }
+        guard presses < 4 else {
+            log("채팅+ 기본 화면: 4번 눌러도 돌아오지 않아 멈춤 (지금 화면: \(desc.prefix(20)))")
+            return
+        }
+        let btn: AXUIElement?
+        if wide {
+            btn = toggle(in: root, window: wf)
+        } else {
+            // 좁은 창의 대화 화면: 왼쪽 위 '<'
+            btn = button(in: page, window: wf) { r in r.minX < 30 && r.minY >= 25 && r.minY <= 70 && r.width >= 30 && r.width <= 50 }
+        }
+        guard let b = btn else {
+            lastSeen += ", 누를 버튼 못 찾음"
+            return again(presses)
+        }
+        log("채팅+ 기본 화면: [\(lastSeen)] \(wide ? "접기" : "'<'") 누름")
+        AXUIElementPerformAction(b, kAXPressAction as CFString)
+        again(presses + 1, wait: 0.7)
+    }
+}
+
 
 // MARK: - 화면 도우미
 
@@ -1278,7 +1412,7 @@ final class App: NSObject, NSApplicationDelegate {
             if demo {
                 // 시험 알림의 대화는 실제로 없으니 그 앱만 앞으로 가져온다
                 log("시험 [확인] — 실제라면 이동: 앱=\(n.app.label), 채널ID=\(t.channelID ?? "없음"), 이름=\(t.switchName)")
-                activateApp(n.app)
+                bringForward(n.app)
             } else {
                 openTarget(t, cfg: self.cfg)
             }
@@ -1440,6 +1574,14 @@ if let i = args.firstIndex(of: "--classify") {
     let (kind, why) = classify(n, Config.load())
     let how = (kind == .activity) ? "버블" : "빛줄기"
     print("\(which.label) → \(kind.rawValue) (\(how)) — \(why)")
+    exit(0)
+}
+
+// 채팅+ 기본 화면 복귀 점검: [확인]과 똑같이 채팅+ 를 앞으로 가져와 대화 목록으로 되돌린다(결과는 로그에)
+//   ChatAlert --chatplus-home
+if args.contains("--chatplus-home") {
+    MainActor.assumeIsolated { bringForward(.chatplus) }
+    RunLoop.main.run(until: Date().addingTimeInterval(6))
     exit(0)
 }
 
