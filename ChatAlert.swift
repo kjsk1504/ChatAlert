@@ -16,11 +16,55 @@
 import AppKit
 import QuartzCore
 import SQLite3
+import ServiceManagement
 
 let home = NSHomeDirectory()
 let configPath = home + "/.config/chat-alert/config.json"
 let logPath = home + "/Library/Logs/ChatAlert.log"
 let notifDBPath = home + "/Library/Group Containers/group.com.apple.usernoted/db2/db"
+let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "개발판"
+
+/// 설정 파일이 없으면 앱 묶음 안의 예시(Contents/Resources/config.example.json)로 만든다.
+/// 배포판을 처음 켠 맥에서도 '설정 파일 열기'가 열 파일이 있게 한다. 새로 만들었으면 true.
+func ensureConfig() -> Bool {
+    let fm = FileManager.default
+    guard !fm.fileExists(atPath: configPath) else { return false }
+    try? fm.createDirectory(atPath: (configPath as NSString).deletingLastPathComponent,
+                            withIntermediateDirectories: true)
+    if let src = Bundle.main.path(forResource: "config.example", ofType: "json"),
+       (try? fm.copyItem(atPath: src, toPath: configPath)) != nil {
+        return true
+    }
+    // 묶음에 예시가 없으면(실행 파일만 따로 돌린 경우) 빈 설정으로 만든다 — 빠진 값은 기본값을 쓴다
+    return fm.createFile(atPath: configPath,
+                         contents: Data("{\n  \"myNames\": [],\n  \"myUserIDs\": []\n}\n".utf8))
+}
+
+/// 로그인 시 자동 실행.
+/// build.sh 로 설치한 개발판은 LaunchAgent(~/Library/LaunchAgents/local.chatalert.plist)가 맡고,
+/// 배포판(.app 을 받아 응용 프로그램 폴더에 둔 것)은 SMAppService 로 로그인 항목에 올린다.
+enum LoginItem {
+    static let launchAgentPath = home + "/Library/LaunchAgents/local.chatalert.plist"
+    static var byLaunchAgent: Bool { FileManager.default.fileExists(atPath: launchAgentPath) }
+    static var enabled: Bool { SMAppService.mainApp.status == .enabled }
+
+    static func set(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            log("로그인 시 자동 실행 \(on ? "켬" : "끔") — 상태 \(SMAppService.mainApp.status.rawValue)")
+        } catch {
+            log("로그인 항목 \(on ? "등록" : "해제") 실패: \(error.localizedDescription)")
+        }
+        // 사용자가 시스템 설정에서 승인해야 하는 경우 그 화면을 열어 준다
+        if on && SMAppService.mainApp.status == .requiresApproval {
+            SMAppService.openSystemSettingsLoginItems()
+        }
+    }
+}
+
+/// 받은 .app 을 다운로드 폴더 등에서 바로 열면 macOS 가 임시 위치(AppTranslocation)에서 돌린다.
+/// 그 상태에선 권한·로그인 항목이 엉뚱한 경로에 붙으므로 응용 프로그램 폴더로 옮기게 한다.
+var isTranslocated: Bool { Bundle.main.bundlePath.contains("/AppTranslocation/") }
 
 // MARK: - 지켜보는 앱
 
@@ -1835,10 +1879,63 @@ final class App: NSObject, NSApplicationDelegate {
     private var mutedBubbleCloser: (close: () -> Void, at: Date)?
     private var lastLoggedError: String?
     let demo: String?
+    let firstRun: Bool   // 설정 파일을 이번에 처음 만들었는가 (이 맥에서 처음 켬)
+    private var loginItem: NSMenuItem!
 
-    init(demo: String?) {
+    init(demo: String?, firstRun: Bool = false) {
         self.demo = demo
+        self.firstRun = firstRun
         super.init()
+    }
+
+    /// 처음 켰을 때: 필요한 권한·설정을 알려 주고, 로그인 시 자동 실행을 켤지 받는다
+    private func welcome() {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = "ChatAlert \(appVersion) 를 처음 실행했습니다"
+        a.informativeText = """
+            메뉴 막대의 종 아이콘이 ChatAlert 입니다. 알림을 읽으려면 권한이 필요합니다.
+
+            1. 전체 디스크 접근 권한 (필수) — macOS 알림 기록과 Apple Mail 메일 색인을 읽습니다.
+            2. 손쉬운 사용 (선택) — 카카오톡 배지 읽기, 알림 온 채팅방 창 앞으로 가져오기.
+
+            목록에 ChatAlert 가 없으면 [+] 를 눌러 응용 프로그램 폴더의 ChatAlert 를 추가하세요.
+            권한을 준 뒤에도 메뉴 막대 아이콘이 ⚠️ 이면 ChatAlert 를 종료했다가 다시 켜세요.
+
+            @태그 감지를 쓰려면 설정 파일의 myNames(내 표시 이름)·myUserIDs(Slack 사용자 ID)를 내 것으로 바꾸세요.
+            """
+        a.addButton(withTitle: "전체 디스크 접근 권한 열기")
+        a.addButton(withTitle: "설정 파일 열기")
+        a.addButton(withTitle: "닫기")
+        // 체크 상자는 '로그인 시 자동 실행' 으로 쓴다 (개발판은 LaunchAgent 가 이미 맡는다)
+        if !LoginItem.byLaunchAgent {
+            a.showsSuppressionButton = true
+            a.suppressionButton?.title = "로그인할 때 자동으로 실행"
+            a.suppressionButton?.state = .on
+        }
+        let r = a.runModal()
+        if !LoginItem.byLaunchAgent, a.suppressionButton?.state == .on { LoginItem.set(true) }
+        refreshLoginItem()
+        switch r {
+        case .alertFirstButtonReturn: openPrivacy()
+        case .alertSecondButtonReturn: openConfig()
+        default: break
+        }
+    }
+
+    private func alertTranslocated() {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = "ChatAlert 를 응용 프로그램 폴더로 옮겨 주세요"
+        a.informativeText = """
+            지금은 받은 자리(다운로드 폴더 등)에서 바로 열려 macOS 가 임시 위치에서 실행하고 있습니다.
+            이 상태에선 권한과 로그인 항목이 유지되지 않습니다.
+
+            Finder 에서 ChatAlert 를 '응용 프로그램' 폴더로 끌어다 놓은 뒤 거기서 다시 여세요.
+            """
+        a.addButton(withTitle: "종료")
+        a.runModal()
+        log("임시 위치(AppTranslocation)에서 실행돼 종료: \(Bundle.main.bundlePath)")
     }
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -1850,7 +1947,13 @@ final class App: NSObject, NSApplicationDelegate {
             }
             return
         }
+        if isTranslocated {
+            // 임시 위치에서 돌면 권한을 줘도 다음 실행 때 풀린다 — 안내하고 끝낸다
+            alertTranslocated()
+            exit(0)
+        }
         setupMenu()
+        if firstRun { welcome() }
         cfgStamp = configStamp()
         log("시작 — 지켜보는 앱: \(watchedLabel), 내 이름: \(cfg.myNames), 모니터 \(NSScreen.screens.count)개")
         timer = Timer.scheduledTimer(withTimeInterval: cfg.pollInterval, repeats: true) { _ in
@@ -2088,6 +2191,7 @@ final class App: NSObject, NSApplicationDelegate {
         nameItem.attributedTitle = NSAttributedString(string: "ChatAlert — 메신저·메일 알림",
                                                       attributes: [.font: NSFont.boldSystemFont(ofSize: 13)])
         nameItem.isEnabled = false
+        nameItem.toolTip = "버전 \(appVersion)"
         menu.addItem(nameItem)
         stateItem = NSMenuItem(title: "감시 중 — " + watchedLabel, action: nil, keyEquivalent: "")
         stateItem.isEnabled = false
@@ -2120,9 +2224,33 @@ final class App: NSObject, NSApplicationDelegate {
         menu.addItem(item("전체 디스크 접근 권한 설정 열기", #selector(openPrivacy)))
         menu.addItem(item("손쉬운 사용 권한 설정 열기", #selector(openAccessibility)))
         menu.addItem(.separator())
+        loginItem = item("로그인 시 자동 실행", #selector(toggleLoginItem))
+        menu.addItem(loginItem)
+        refreshLoginItem()
+        let ver = NSMenuItem(title: "버전 \(appVersion)", action: nil, keyEquivalent: "")
+        ver.isEnabled = false
+        menu.addItem(ver)
         menu.addItem(item("종료", #selector(quit)))
         status.menu = menu
         setState("감시 중 — " + watchedLabel, symbol: "bell.badge")
+    }
+
+    /// 로그인 항목 메뉴의 체크·문구를 지금 상태에 맞춘다
+    private func refreshLoginItem() {
+        guard let loginItem else { return }
+        if LoginItem.byLaunchAgent {
+            // build.sh 로 설치한 개발판: LaunchAgent 가 자동 실행을 맡으므로 여기서 바꾸지 않는다
+            loginItem.title = "로그인 시 자동 실행 (build.sh 설치)"
+            loginItem.state = .on
+            loginItem.action = nil
+        } else {
+            loginItem.state = LoginItem.enabled ? .on : .off
+        }
+    }
+
+    @objc private func toggleLoginItem() {
+        LoginItem.set(!LoginItem.enabled)
+        refreshLoginItem()
     }
 
     private func item(_ title: String, _ sel: Selector) -> NSMenuItem {
@@ -2246,8 +2374,11 @@ if demoArg == nil {
     if !me.isEmpty && !others.isEmpty { exit(0) }
 }
 
+// 처음 켠 맥이면 설정 파일을 만든다 (시험 모드는 설정을 건드리지 않는다)
+let firstRun = demoArg == nil ? ensureConfig() : false
+
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
-let delegate = MainActor.assumeIsolated { App(demo: demoArg) }
+let delegate = MainActor.assumeIsolated { App(demo: demoArg, firstRun: firstRun) }
 app.delegate = delegate
 app.run()

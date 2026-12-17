@@ -37,6 +37,9 @@ trap 'rm -rf "$BUILD"' EXIT
 mkdir -p "$BUILD/ChatAlert.app/Contents/MacOS"
 swiftc -O -swift-version 5 -o "$BUILD/ChatAlert.app/Contents/MacOS/ChatAlert" ChatAlert.swift
 cp Info.plist "$BUILD/ChatAlert.app/Contents/Info.plist"
+# 설정 파일이 없을 때 앱이 이 예시로 만든다
+mkdir -p "$BUILD/ChatAlert.app/Contents/Resources"
+cp config.example.json "$BUILD/ChatAlert.app/Contents/Resources/config.example.json"
 # 서명 식별자를 고정해 두어야 전체 디스크 접근 권한이 앱에 붙는다
 # 인증서로 서명해야 재빌드해도 '전체 디스크 접근 권한'이 유지된다(ad-hoc 서명은 빌드마다
 # 서명 해시가 바뀌어 권한이 풀린다). Apple Development 인증서가 없으면 ad-hoc 으로 되돌아간다.
