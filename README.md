@@ -34,8 +34,16 @@ Apple Development 인증서가 있으면 그것으로 서명한다(재빌드해�
 ```
 
 `dist/` 에 `ChatAlert-<버전>.dmg`·`.zip`·`.sha256` 이 생긴다. Apple 실리콘·Intel 겸용(유니버설), macOS 14 이상.
-`Developer ID Application` 인증서가 있으면 그것으로 서명하고 `NOTARY_PROFILE=<notarytool 프로필>` 을 주면 공증까지 한다.
-없으면 ad-hoc 서명이라 받은 맥에서 처음 한 번 Gatekeeper 를 풀어야 한다(아래).
+
+서명은 있는 것 중 앞의 것으로 한다.
+
+1. `Developer ID Application` 인증서 — `NOTARY_PROFILE=<notarytool 프로필>` 을 주면 공증까지. Gatekeeper 경고가 없다.
+2. 자체 서명 인증서 `ChatAlert Self-Signed` — **처음 한 번 `./make-signing-cert.sh` 로 만든다.**
+   판마다 서명이 같아 업데이트해도 전체 디스크 접근·손쉬운 사용 권한이 유지된다.
+   인증서는 전용 키체인(`~/Library/Keychains/chatalert-signing.keychain-db`)에 있고 개인 정보는 들어가지 않는다.
+3. ad-hoc — 업데이트할 때마다 권한을 다시 줘야 한다.
+
+2·3 은 공증이 없어 받은 맥에서 처음 한 번 Gatekeeper 를 풀어야 한다(아래).
 
 ### 설치 (받은 맥에서)
 
@@ -47,15 +55,19 @@ Apple Development 인증서가 있으면 그것으로 서명한다(재빌드해�
 3. 처음 실행 안내에서 **전체 디스크 접근 권한**(필수)·**손쉬운 사용**(선택)을 준다.
    목록에 ChatAlert 가 없으면 `+` 로 `/Applications/ChatAlert.app` 을 추가한다.
    같은 안내에서 '로그인할 때 자동으로 실행' 을 켤 수 있다(메뉴의 '로그인 시 자동 실행' 으로도 바꾼다).
-4. 메뉴 막대 종 아이콘 → **설정 파일 열기** 에서 `myNames`·`myUserIDs` 를 내 것으로 바꾼다.
+4. 메뉴 막대 종 아이콘 → **설정…**(⌘,) 에서 내 표시 이름·Slack 사용자 ID 를 넣는다.
 
-새 버전으로 바꿀 때는 앱을 종료하고 응용 프로그램 폴더의 것을 덮어쓴다. ad-hoc 서명판은 버전마다 서명이 달라
-권한이 풀릴 수 있다 — 메뉴 아이콘이 ⚠️ 이면 권한 목록에서 ChatAlert 를 `-` 로 지우고 다시 추가한다.
+새 버전으로 바꿀 때는 앱을 종료하고 응용 프로그램 폴더의 것을 덮어쓴다. 같은 인증서로 서명한 판끼리는 권한이 유지된다.
+서명이 바뀐 판(1.0.0 → 1.1.0 처럼)으로 넘어가면 권한이 풀린다 — 메뉴 아이콘이 ⚠️ 이면 권한 목록에서
+ChatAlert 를 `-` 로 지우고 다시 추가한다.
 
 ## 설정
 
-설정 파일이 없으면 처음 실행할 때 `config.example.json` 이 `~/.config/chat-alert/config.json` 으로 복사된다.
-`myNames`(내 이름)·`myUserIDs`(Slack 사용자 ID)를 내 것으로 바꾼다. 파일이 바뀌면 자동으로 다시 읽는다.
+메뉴 막대 종 아이콘 → **설정…**(⌘,) 창에서 바꾼다. 내 이름·Slack ID·메일 주소, 앱별 색·빛줄기 방향·내용 숨김,
+효과 시간, 분류 규칙, 메일 알림을 고를 수 있고 [저장] 하면 바로 적용된다.
+
+설정은 `~/.config/chat-alert/config.json` 에 저장된다(없으면 처음 실행할 때 `config.example.json` 으로 만든다).
+메뉴의 **설정 파일(JSON) 직접 편집** 은 텍스트 편집기로 연다. 파일이 바뀌면 자동으로 다시 읽는다.
 
 로그: `~/Library/Logs/ChatAlert.log`
 

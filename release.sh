@@ -5,14 +5,20 @@
 # 결과: dist/ChatAlert-<버전>.dmg, dist/ChatAlert-<버전>.zip, dist/ChatAlert-<버전>.sha256
 #
 # - 유니버설 바이너리(Apple 실리콘 arm64 + Intel x86_64), macOS 14 이상.
-# - 서명: 'Developer ID Application' 인증서가 있으면 그것으로(hardened runtime) 서명하고,
-#   NOTARY_PROFILE(xcrun notarytool store-credentials 로 저장한 이름)을 주면 공증·staple 까지 한다.
-#   없으면 ad-hoc 서명 — 받은 맥에서 처음 한 번 Gatekeeper 를 풀어야 한다(README '배포판 설치').
+# - 서명 (앞에서부터 있는 것으로):
+#   1. 'Developer ID Application' 인증서 — hardened runtime, NOTARY_PROFILE(xcrun notarytool
+#      store-credentials 로 저장한 이름)을 주면 공증·staple 까지. Gatekeeper 경고 없이 열린다.
+#   2. 자체 서명 인증서 'ChatAlert Self-Signed'(./make-signing-cert.sh 로 만든다) — 판마다 서명이 같아
+#      업데이트해도 권한이 유지된다. 받은 맥에서 처음 한 번 Gatekeeper 를 풀어야 한다.
+#   3. ad-hoc — 업데이트할 때마다 권한을 다시 줘야 한다. 처음 한 번 Gatekeeper 도 풀어야 한다.
 #   Apple Development 인증서는 다른 맥의 Gatekeeper 를 통과하지 못하고 인증서에 개인 이름이 들어가 쓰지 않는다.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 LABEL="local.chatalert"
+SELF_NAME="ChatAlert Self-Signed"
+SELF_KC="$HOME/Library/Keychains/chatalert-signing.keychain-db"
+SELF_PW="$HOME/.config/chatalert-signing/keychain-password"
 VERSION="${1:-$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Info.plist)}"
 BUILD_NUM="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
 DIST="$PWD/dist"
@@ -41,7 +47,12 @@ IDENTITY="${RELEASE_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | 
 if [[ -n "$IDENTITY" ]]; then
   codesign --force --options runtime --timestamp --sign "$IDENTITY" --identifier "$LABEL" "$APP"
   SIGNED="Developer ID"
+elif [[ -f "$SELF_KC" && -f "$SELF_PW" ]]; then
+  security unlock-keychain -p "$(cat "$SELF_PW")" "$SELF_KC"
+  codesign --force --sign "$SELF_NAME" --keychain "$SELF_KC" --identifier "$LABEL" "$APP"
+  SIGNED="자체 서명($SELF_NAME)"
 else
+  echo "참고: 서명 인증서가 없어 ad-hoc 으로 서명한다 — 업데이트마다 권한이 풀린다. ./make-signing-cert.sh 로 만들 수 있다."
   codesign --force --sign - --identifier "$LABEL" "$APP"
   SIGNED="ad-hoc"
 fi
@@ -77,13 +88,13 @@ ChatAlert 설치
 3. 처음 실행 안내에 따라 권한을 준다.
    - 전체 디스크 접근 권한 (필수): 알림 기록·메일 색인 읽기
    - 손쉬운 사용 (선택): 카카오톡 배지 읽기·채팅방 창 앞으로
-4. 메뉴 막대 종 아이콘 > 설정 파일 열기 에서 myNames(내 이름)·myUserIDs(Slack ID)를 바꾼다.
+4. 메뉴 막대 종 아이콘 > 설정… 에서 내 표시 이름·Slack 사용자 ID 를 넣는다.
 
 요구 사항: macOS 14 이상 (Apple 실리콘·Intel 모두)
 로그: ~/Library/Logs/ChatAlert.log
 EOF
 hdiutil create -quiet -volname "ChatAlert $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DIST/$NAME.dmg"
-[[ "$SIGNED" != "ad-hoc" ]] && codesign --force --sign "$IDENTITY" --timestamp "$DIST/$NAME.dmg"
+[[ "$SIGNED" == Developer* ]] && codesign --force --sign "$IDENTITY" --timestamp "$DIST/$NAME.dmg"
 
 (cd "$DIST" && shasum -a 256 "$NAME.dmg" "$NAME.zip" > "$NAME.sha256")
 
