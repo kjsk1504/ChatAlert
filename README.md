@@ -10,11 +10,11 @@ Slack·카카오톡·Discord·채팅+ 알림과 새 메일을 여러 모니터�
 
 ## 요구 사항
 
-- macOS 14 이상, Xcode 명령줄 도구(`swiftc`)
+- macOS 14 이상 (Apple 실리콘·Intel). 소스에서 빌드할 때만 Xcode 명령줄 도구(`swiftc`)
 - **전체 디스크 접근 권한**: macOS 알림 기록과 Apple Mail 메일 색인을 읽는다
 - **손쉬운 사용 권한**: 카카오톡 Dock 배지 읽기, 채팅방 창 앞으로 가져오기
 
-## 설치
+## 설치 — 소스에서 (개발하는 맥)
 
 ```bash
 ./build.sh            # 빌드 → ~/Applications/ChatAlert.app 설치 → 로그인 시 자동 실행 등록 → 시작
@@ -24,9 +24,37 @@ Slack·카카오톡·Discord·채팅+ 알림과 새 메일을 여러 모니터�
 
 Apple Development 인증서가 있으면 그것으로 서명한다(재빌드해도 권한이 유지된다). 없으면 ad-hoc 서명.
 
+## 배포판 — 다른 맥에서 쓰기
+
+### 만들기 (개발하는 맥에서)
+
+```bash
+./release.sh          # Info.plist 의 버전으로
+./release.sh 1.1.0    # 버전을 정해서
+```
+
+`dist/` 에 `ChatAlert-<버전>.dmg`·`.zip`·`.sha256` 이 생긴다. Apple 실리콘·Intel 겸용(유니버설), macOS 14 이상.
+`Developer ID Application` 인증서가 있으면 그것으로 서명하고 `NOTARY_PROFILE=<notarytool 프로필>` 을 주면 공증까지 한다.
+없으면 ad-hoc 서명이라 받은 맥에서 처음 한 번 Gatekeeper 를 풀어야 한다(아래).
+
+### 설치 (받은 맥에서)
+
+1. dmg 를 열고 `ChatAlert` 를 `Applications` 로 끌어다 놓는다 (zip 이면 풀어서 응용 프로그램 폴더로 옮긴다).
+   다운로드 폴더에서 바로 열면 권한이 유지되지 않아 앱이 안내하고 끝난다.
+2. 응용 프로그램 폴더에서 연다. '확인되지 않은 개발자' 로 막히면
+   **시스템 설정 → 개인정보 보호 및 보안 → 아래쪽 '그래도 열기'** 를 누른다.
+   또는 터미널에서 `xattr -dr com.apple.quarantine /Applications/ChatAlert.app`
+3. 처음 실행 안내에서 **전체 디스크 접근 권한**(필수)·**손쉬운 사용**(선택)을 준다.
+   목록에 ChatAlert 가 없으면 `+` 로 `/Applications/ChatAlert.app` 을 추가한다.
+   같은 안내에서 '로그인할 때 자동으로 실행' 을 켤 수 있다(메뉴의 '로그인 시 자동 실행' 으로도 바꾼다).
+4. 메뉴 막대 종 아이콘 → **설정 파일 열기** 에서 `myNames`·`myUserIDs` 를 내 것으로 바꾼다.
+
+새 버전으로 바꿀 때는 앱을 종료하고 응용 프로그램 폴더의 것을 덮어쓴다. ad-hoc 서명판은 버전마다 서명이 달라
+권한이 풀릴 수 있다 — 메뉴 아이콘이 ⚠️ 이면 권한 목록에서 ChatAlert 를 `-` 로 지우고 다시 추가한다.
+
 ## 설정
 
-처음 설치하면 `config.example.json` 이 `~/.config/chat-alert/config.json` 으로 복사된다.
+설정 파일이 없으면 처음 실행할 때 `config.example.json` 이 `~/.config/chat-alert/config.json` 으로 복사된다.
 `myNames`(내 이름)·`myUserIDs`(Slack 사용자 ID)를 내 것으로 바꾼다. 파일이 바뀌면 자동으로 다시 읽는다.
 
 로그: `~/Library/Logs/ChatAlert.log`
