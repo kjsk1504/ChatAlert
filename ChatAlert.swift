@@ -2232,7 +2232,6 @@ final class App: NSObject, NSApplicationDelegate {
         let settings = item("설정…", #selector(openSettings))
         settings.keyEquivalent = ","
         menu.addItem(settings)
-        menu.addItem(item("설정 파일(JSON) 직접 편집", #selector(openConfig)))
         menu.addItem(item("로그 열기", #selector(openLog)))
         menu.addItem(item("전체 디스크 접근 권한 설정 열기", #selector(openPrivacy)))
         menu.addItem(item("손쉬운 사용 권한 설정 열기", #selector(openAccessibility)))
@@ -2461,17 +2460,24 @@ final class App: NSObject, NSApplicationDelegate {
             if !w.isVisible { settingsModel?.reload() }
         } else {
             let model = SettingsModel()
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 760),
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 780),
                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
                              backing: .buffered, defer: false)
             w.title = "ChatAlert 설정"
             w.isReleasedWhenClosed = false
             w.contentViewController = NSHostingController(rootView: SettingsView(m: model, close: { [weak w] in w?.close() }))
-            w.setContentSize(NSSize(width: 620, height: 760))
+            w.setContentSize(NSSize(width: 640, height: 780))
             w.center()
+            // 닫으면 다시 메뉴 막대 앱으로(Dock·⌘Tab 에서 빠진다)
+            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
+                MainActor.assumeIsolated { _ = NSApp.setActivationPolicy(.accessory) }
+            }
             settingsWindow = w
             settingsModel = model
         }
+        // 설정 창이 떠 있는 동안은 Dock·⌘Tab 에 보이는 보통 앱 창으로 띄운다(Windows 판이 작업 표시줄에 뜨는 것처럼) —
+        // 메뉴 막대 앱의 창은 다른 창 뒤로 가면 다시 찾을 길이 없다
+        NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)
     }
@@ -2786,9 +2792,15 @@ struct SettingsView: View {
                     ForEach(NoteApp.allCases, id: \.self) { a in
                         HStack(spacing: 12) {
                             Text(a.label).frame(width: 64, alignment: .leading)
-                            ColorPicker("", selection: Binding(get: { m.colors[a] ?? .white }, set: { m.colors[a] = $0 }),
-                                        supportsOpacity: false)
-                                .labelsHidden()
+                            // 색: 견본 + 값(Windows 판과 같게), 견본을 누르면 색 고르기 창
+                            HStack(spacing: 6) {
+                                ColorPicker("", selection: Binding(get: { m.colors[a] ?? .white }, set: { m.colors[a] = $0 }),
+                                            supportsOpacity: false)
+                                    .labelsHidden()
+                                Text(SettingsModel.hex(m.colors[a] ?? .white))
+                                    .font(.system(.body, design: .monospaced))
+                            }
+                            .frame(width: 120, alignment: .leading)
                             Picker("", selection: Binding(get: { m.dirs[a] ?? a.defaultSweep }, set: { m.dirs[a] = $0 })) {
                                 Text("자동 — 반대편 모니터부터").tag(SweepDir.auto)
                                 Text("← 왼쪽으로").tag(SweepDir.left)
@@ -2869,7 +2881,7 @@ struct SettingsView: View {
                     note("시작하고 15초 뒤, 그 뒤 6시간마다 확인합니다. 메뉴의 '업데이트 확인…' 으로 바로 확인할 수도 있습니다.")
                 }
 
-                Section("고급") {
+                Section {
                     num("알림 기록을 읽는 주기", $m.pollInterval, 0.3...5, 0.1, "초")
                     num("메일 색인을 읽는 주기", $m.mailPollInterval, 0.5...30, 0.5, "초")
                     num("로그에 남길 본문 글자 수", $m.logBodyChars, 0...500, 10, "자")
@@ -2878,10 +2890,16 @@ struct SettingsView: View {
                         Button("Finder 에서 보기") {
                             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: configPath)])
                         }
+                        Button("로그 열기") { NSWorkspace.shared.open(URL(fileURLWithPath: logPath)) }
                     }
+                } header: {
+                    Text("고급")
+                } footer: {
+                    note("설정 파일: \(configPath)")
                 }
             }
             .formStyle(.grouped)
+            .toggleStyle(.checkbox)   // 켜고 끄는 항목은 Windows 판처럼 체크박스로
 
             Divider()
             HStack {
@@ -2895,23 +2913,34 @@ struct SettingsView: View {
             }
             .padding(12)
         }
-        .frame(minWidth: 560, minHeight: 520)
+        .frame(minWidth: 560, minHeight: 480)
     }
 
     private func note(_ s: String) -> some View {
         Text(s).font(.caption).foregroundStyle(.secondary)
     }
 
-    /// 숫자 한 줄: 이름 … 값 단위 [−|+]
+    /// 숫자 한 줄: 이름 … [값] 단위 [−][+] (Windows 판과 같은 모양 — 값은 직접 적을 수도 있다)
     private func num(_ title: String, _ v: Binding<Double>, _ r: ClosedRange<Double>, _ step: Double, _ unit: String) -> some View {
-        Stepper(value: v, in: r, step: step) {
-            HStack {
-                Text(title)
-                Spacer()
-                Text(String(format: step < 1 ? "%.1f" : "%.0f", v.wrappedValue) + " " + unit)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
+        let digits = step < 1 ? 1 : 0
+        // 걸음 단위로 맞추고 범위 안으로
+        func set(_ x: Double) {
+            let q = ((x / step).rounded() * step * 10).rounded() / 10
+            v.wrappedValue = min(max(q, r.lowerBound), r.upperBound)
+        }
+        return HStack(spacing: 6) {
+            Text(title)
+            Spacer()
+            TextField("", value: v, format: .number.precision(.fractionLength(digits)))
+                .labelsHidden()
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+                .frame(width: 64)
+            Text(unit)
+                .foregroundStyle(.secondary)
+                .frame(width: 24, alignment: .leading)
+            Button("−") { set(v.wrappedValue - step) }
+            Button("+") { set(v.wrappedValue + step) }
         }
     }
 }
