@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- ChatAlert Windows 판 — 맥 판(ChatAlert.swift)과 같은 동작을 WPF 로 옮긴 것 -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>ChatAlert</AssemblyName>
+    <RootNamespace>ChatAlert</RootNamespace>
+    <Version>1.1.1</Version>
+    <Product>ChatAlert</Product>
+    <Description>메신저·메일 알림을 여러 모니터에 눈에 띄게 다시 보여 줌</Description>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>ChatAlert.ico</ApplicationIcon>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <SatelliteResourceLanguages>ko</SatelliteResourceLanguages>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <!-- WPF 는 DPI 설정을 app.manifest 로 받으므로 WinForms 의 권고(WFO0003)는 맞지 않는다 -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 설정 예시는 실행 파일 옆에 둔다(처음 실행할 때 ~/.config/chat-alert/config.json 으로 복사) -->
+    <None Include="..\config.example.json" Link="config.example.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

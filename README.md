@@ -84,3 +84,48 @@ ChatAlert 를 `-` 로 지우고 다시 추가한다.
 ```
 
 `--demo [slack|kakao|discord|chatplus|mail-]mention|dm|activity`
+
+## Windows 판 (`windows/`)
+
+같은 효과(빛줄기·도착 카드·버블)를 Windows 에서 보여 주는 C#·WPF 판. 맥 판과 같은 설정 파일
+(`%USERPROFILE%\.config\chat-alert\config.json`)을 읽는다. 작업 표시줄 오른쪽 아래(숨겨진 아이콘)의 종 아이콘이 메뉴다.
+
+### 설치
+
+.NET 9 SDK 가 있어야 빌드된다(실행에는 .NET 9 데스크톱 런타임).
+
+```bash
+powershell -ExecutionPolicy Bypass -File windows/build.ps1             # 빌드 → %LOCALAPPDATA%\Programs\ChatAlert 설치 → 로그인 시 자동 실행 → 시작
+powershell -ExecutionPolicy Bypass -File windows/build.ps1 -NoStart    # 빌드·설치만
+powershell -ExecutionPolicy Bypass -File windows/build.ps1 -Uninstall  # 지우기(설정·로그는 남김)
+```
+
+관리자 권한이나 따로 줄 권한은 없다. 로그: `%LOCALAPPDATA%\ChatAlert\ChatAlert.log`
+
+### 알림을 어디서 읽나
+
+- **Windows 알림 기록**(`%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db`)에서 지켜보는 앱의 토스트 알림을 읽는다.
+  앱은 보낸 쪽 AUMID 로 가른다 — Slack·Discord 데스크톱, 새 Outlook·Windows 메일, Chrome 의 Gmail 웹 알림,
+  그리고 **휴대폰 연결(Phone Link)** 이 휴대폰에서 옮겨 온 Slack·카카오톡·Discord 알림과 문자(`chatplus` 자리).
+  규칙은 설정 `windowsSources` 로 바꿀 수 있다(`{"slack": ["com.squirrel.slack.slack", …]}`, `"aumid조각|내용조각"` 꼴은 내용 조건).
+  Windows 알림 설정에서 그 앱의 알림이 꺼져 있으면 기록에 남지 않아 잡지 못한다.
+- **카카오톡 PC** 는 Windows 알림 대신 자체 알림 창을 띄운다 — 화면 가장자리에 제목 없는 작은 카카오톡 창이 새로 뜨면 새 메시지로 본다
+  (`kakaoPopupWatch`). 내용은 읽지 못해 '새 메시지가 왔습니다'로만 띄운다. 새로 뜨는 카카오톡 창은 모두 로그에 남는다.
+- 같은 메시지가 PC 앱과 휴대폰 연결로 두 번 들어오면 `duplicateWindowSeconds`(기본 8초) 안의 두 번째는 띄우지 않는다.
+
+### 맥 판과 다른 점
+
+- 메일은 Apple Mail 분류(주요·프로모션…)가 없어 모두 양쪽 빛줄기. 카카오톡 '알림 꺼진 채팅방' 버블(맥의 Dock 배지)은 없다.
+- 설정 창 대신 메뉴의 **설정 파일 편집**(메모장)으로 바꾼다. 파일을 저장하면 바로 다시 읽는다. 자동 업데이트는 아직 없다.
+
+### 점검
+
+```bash
+ChatAlert.exe --demo kakao-dm          # 효과만 한 번 ([slack|kakao|discord|chatplus|mail-]mention|dm|activity)
+ChatAlert.exe --sources                # 알림 기록의 발신자와 지켜보는 앱 대응
+ChatAlert.exe --recent 20              # 최근 알림 20개를 읽어 분류해 보임(띄우지 않음)
+ChatAlert.exe --kakao-windows          # 지금 보이는 카카오톡 창과 알림 창 판정
+ChatAlert.exe --classify slack "제목" "부제" "본문"
+```
+
+시험용 설정 파일은 환경 변수 `CHATALERT_CONFIG` 로 줄 수 있다.
