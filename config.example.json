@@ -41,5 +41,7 @@
   "mailBubbleCategories": ["transactions", "updates", "promotions"],
   "myEmails": [],
   "mailOpenWith": "mail",
-  "gmailAccount": ""
+  "gmailAccount": "",
+  "autoUpdate": true,
+  "autoInstallUpdates": true
 }

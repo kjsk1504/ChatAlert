@@ -18,6 +18,8 @@ import QuartzCore
 import SQLite3
 import ServiceManagement
 import SwiftUI
+import Security
+import CryptoKit
 
 let home = NSHomeDirectory()
 let configPath = home + "/.config/chat-alert/config.json"
@@ -218,6 +220,8 @@ struct Config {
     var logBodyChars = 60                 // 로그에 남길 본문 글자 수(0 이면 안 남김)
     var cardSeconds = 15.0                // 태그·DM 카드([확인]·[닫기])가 남아 있는 시간(초)
     var teamID = ""                       // 비우면 Slack 로컬 설정(root-state.json)에서 찾는다
+    var autoUpdate = true                 // GitHub Release 에서 새 판을 저절로 확인(시작 15초 뒤, 그 뒤 6시간마다)
+    var autoInstallUpdates = true         // 새 판이 있으면 묻지 않고 설치 (false 면 물어본다)
 
     /// 앱 강조색 (설정값이 색으로 안 읽히면 기본색)
     func color(for app: NoteApp) -> NSColor {
@@ -274,6 +278,8 @@ struct Config {
         if let v = num("logBodyChars") { c.logBodyChars = max(0, Int(v)) }
         if let v = num("cardSeconds") { c.cardSeconds = max(3, v) }
         if let v = j["teamID"] as? String { c.teamID = v }
+        if let v = j["autoUpdate"] as? Bool { c.autoUpdate = v }
+        if let v = j["autoInstallUpdates"] as? Bool { c.autoInstallUpdates = v }
         return c
     }
 }
@@ -1963,6 +1969,7 @@ final class App: NSObject, NSApplicationDelegate {
         tick()
         startKakaoBadgeWatch()
         startMailWatch()
+        startUpdateCheck()
     }
 
     /// 메일 색인을 주기적으로 읽는다(알림 기록과 따로 돈다 — 색인이 커서 0.7초마다 읽을 까닭이 없다)
@@ -2229,6 +2236,8 @@ final class App: NSObject, NSApplicationDelegate {
         menu.addItem(item("전체 디스크 접근 권한 설정 열기", #selector(openPrivacy)))
         menu.addItem(item("손쉬운 사용 권한 설정 열기", #selector(openAccessibility)))
         menu.addItem(.separator())
+        updateItem = item("업데이트 확인…", #selector(updateMenu))
+        menu.addItem(updateItem)
         loginItem = item("로그인 시 자동 실행", #selector(toggleLoginItem))
         menu.addItem(loginItem)
         refreshLoginItem()
@@ -2321,6 +2330,128 @@ final class App: NSObject, NSApplicationDelegate {
     /// JSON 은 텍스트 편집기로 연다 — 기본 앱으로 열면 .json 이 Xcode 에 묶인 맥에서 Xcode 설치 창이 뜬다(2026-12-17 실측)
     @objc private func openConfig() { openConfigInTextEdit() }
 
+    // MARK: 업데이트
+
+    private var updateItem: NSMenuItem!
+    private var updateTimer: Timer?
+    private var pendingRelease: Updater.Release?
+    private var updating = false
+    private var promptedVersion: String?     // 이번 실행에서 이미 물어본 판 ('나중에' 를 누르면 다시 묻지 않는다)
+
+    /// 시작 15초 뒤 한 번, 그 뒤 6시간마다 새 판을 확인한다.
+    /// build.sh 로 설치한 개발판은 소스에서 직접 빌드하므로 저절로 확인하지 않는다(메뉴로는 확인할 수 있다).
+    private func startUpdateCheck() {
+        let last = UserDefaults.standard.string(forKey: "lastRunVersion")
+        if let last, last != appVersion { log("업데이트됨: \(last) → \(appVersion)") }
+        UserDefaults.standard.set(appVersion, forKey: "lastRunVersion")
+        guard !LoginItem.byLaunchAgent else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { self.checkForUpdate(manual: false) }
+        updateTimer = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { _ in
+            MainActor.assumeIsolated { self.checkForUpdate(manual: false) }
+        }
+    }
+
+    private func refreshUpdateItem() {
+        guard let updateItem else { return }
+        if updating {
+            updateItem.title = "업데이트 받는 중…"
+            updateItem.action = nil
+        } else if let r = pendingRelease {
+            updateItem.attributedTitle = NSAttributedString(string: "업데이트 설치 — \(r.version)",
+                                                            attributes: [.font: NSFont.boldSystemFont(ofSize: 13)])
+            updateItem.action = #selector(updateMenu)
+        } else {
+            updateItem.attributedTitle = nil
+            updateItem.title = "업데이트 확인…"
+            updateItem.action = #selector(updateMenu)
+        }
+    }
+
+    @objc private func updateMenu() {
+        if let r = pendingRelease { installUpdate(r) } else { checkForUpdate(manual: true) }
+    }
+
+    private func checkForUpdate(manual: Bool) {
+        guard !updating, manual || cfg.autoUpdate else { return }
+        Task {
+            do {
+                let r = try await Updater.latest()
+                guard Updater.isNewer(r.version, than: appVersion) else {
+                    pendingRelease = nil
+                    refreshUpdateItem()
+                    if manual { info("최신 버전입니다", "지금 쓰는 \(appVersion) 이 최신입니다.") }
+                    return
+                }
+                pendingRelease = r
+                refreshUpdateItem()
+                log("새 판 있음: \(appVersion) → \(r.version)")
+                if manual {
+                    promptUpdate(r)
+                } else if cfg.autoInstallUpdates {
+                    installUpdate(r)
+                } else if promptedVersion != r.version,
+                          UserDefaults.standard.string(forKey: "skippedVersion") != r.version {
+                    promptUpdate(r)
+                }
+            } catch {
+                log("업데이트 확인 실패: \(error.localizedDescription)")
+                if manual { info("업데이트를 확인하지 못했습니다", error.localizedDescription) }
+            }
+        }
+    }
+
+    private func promptUpdate(_ r: Updater.Release) {
+        promptedVersion = r.version
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = "ChatAlert \(r.version) 이 나왔습니다"
+        let notes = r.notes.count > 600 ? String(r.notes.prefix(600)) + " …" : r.notes
+        a.informativeText = "지금 쓰는 판은 \(appVersion) 입니다. 설치하면 ChatAlert 가 잠깐 꺼졌다 다시 켜집니다."
+            + (notes.isEmpty ? "" : "\n\n" + notes)
+        a.addButton(withTitle: "지금 설치")
+        a.addButton(withTitle: "나중에")
+        a.addButton(withTitle: "이 판 건너뛰기")
+        switch a.runModal() {
+        case .alertFirstButtonReturn: installUpdate(r)
+        case .alertThirdButtonReturn: UserDefaults.standard.set(r.version, forKey: "skippedVersion")
+        default: break
+        }
+    }
+
+    /// 받아서 검사하고(체크섬·서명), 이 앱이 끝나면 바꿔 끼우고 다시 켜는 도우미를 띄운 뒤 끝낸다
+    private func installUpdate(_ r: Updater.Release) {
+        guard !updating else { return }
+        updating = true
+        refreshUpdateItem()
+        Task {
+            do {
+                let staged = try await Updater.download(r, replacing: Bundle.main.bundleURL)
+                try Updater.launchReplacer(newApp: staged.app, dest: Bundle.main.bundleURL, work: staged.work)
+                log("업데이트 설치: \(appVersion) → \(r.version) — 다시 켬")
+                exit(0)
+            } catch {
+                updating = false
+                refreshUpdateItem()
+                log("업데이트 실패: \(error.localizedDescription)")
+                NSApp.activate(ignoringOtherApps: true)
+                let a = NSAlert()
+                a.messageText = "업데이트하지 못했습니다"
+                a.informativeText = error.localizedDescription + "\n\nRelease 페이지에서 직접 받아 설치할 수 있습니다."
+                a.addButton(withTitle: "Release 페이지 열기")
+                a.addButton(withTitle: "닫기")
+                if a.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(r.page) }
+            }
+        }
+    }
+
+    private func info(_ title: String, _ text: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        a.runModal()
+    }
+
     private var settingsWindow: NSWindow?
     private var settingsModel: SettingsModel?
     /// 설정 창 — 열 때마다 config.json 을 새로 읽는다(그사이 JSON 을 손으로 고쳤을 수 있다)
@@ -2353,6 +2484,147 @@ final class App: NSObject, NSApplicationDelegate {
     @objc private func quit() {
         log("종료")
         exit(0)   // 정상 종료(0)면 LaunchAgent 가 다시 띄우지 않는다
+    }
+}
+
+// MARK: - 업데이트
+
+/// GitHub Release 에서 새 판을 찾아 받아 바꿔 끼운다.
+/// 받은 판은 ① 체크섬(.sha256) ② 서명 — 지금 앱과 같은 인증서로 서명됐는지(지정 요건) — 을 통과해야 설치한다.
+/// 같은 인증서라야 macOS 가 같은 앱으로 알아봐 권한이 유지되고, 남이 만든 앱으로 바뀌지 않는다.
+let updateRepo = "kjsk1504/ChatAlert"
+
+struct UpdateError: LocalizedError {
+    let errorDescription: String?
+    init(_ s: String) { errorDescription = s }
+}
+
+enum Updater {
+    struct Release {
+        let version: String
+        let notes: String
+        let page: URL
+        let zip: URL
+        let sha: URL?
+    }
+
+    /// 확인할 주소. 시험할 때는 환경 변수 CHATALERT_UPDATE_FEED 로 같은 모양의 JSON(file:// 도 됨)을 줄 수 있다
+    static var feedURL: URL {
+        if let s = ProcessInfo.processInfo.environment["CHATALERT_UPDATE_FEED"], let u = URL(string: s) { return u }
+        return URL(string: "https://api.github.com/repos/\(updateRepo)/releases/latest")!
+    }
+
+    private static func fetch(_ url: URL) async throws -> Data {
+        var req = URLRequest(url: url, timeoutInterval: 60)
+        req.setValue("ChatAlert/\(appVersion)", forHTTPHeaderField: "User-Agent")
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        if let h = resp as? HTTPURLResponse, h.statusCode != 200 {
+            throw UpdateError("\(url.host ?? url.path) 응답 \(h.statusCode)")
+        }
+        return data
+    }
+
+    static func latest() async throws -> Release {
+        let data = try await fetch(feedURL)
+        guard let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let tag = j["tag_name"] as? String else { throw UpdateError("Release 정보를 읽지 못함") }
+        let ver = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+        let assets = j["assets"] as? [[String: Any]] ?? []
+        func asset(_ name: String) -> URL? {
+            (assets.first { $0["name"] as? String == name }?["browser_download_url"] as? String).flatMap(URL.init(string:))
+        }
+        guard let zip = asset("ChatAlert-\(ver).zip") else { throw UpdateError("\(ver) Release 에 zip 파일이 없음") }
+        let page = (j["html_url"] as? String).flatMap(URL.init(string:))
+            ?? URL(string: "https://github.com/\(updateRepo)/releases/latest")!
+        return Release(version: ver, notes: j["body"] as? String ?? "", page: page,
+                       zip: zip, sha: asset("ChatAlert-\(ver).sha256"))
+    }
+
+    /// "1.10.0" > "1.9.2" 처럼 숫자 단위로 비교한다
+    static func isNewer(_ a: String, than b: String) -> Bool {
+        func parts(_ v: String) -> [Int] { v.split(separator: ".").map { Int($0.prefix { $0.isNumber }) ?? 0 } }
+        let x = parts(a), y = parts(b)
+        for i in 0..<max(x.count, y.count) {
+            let p = i < x.count ? x[i] : 0, q = i < y.count ? y[i] : 0
+            if p != q { return p > q }
+        }
+        return false
+    }
+
+    /// 받은 앱이 지금 앱과 같은 서명 요건을 만족하는지 (같은 인증서·같은 식별자)
+    static func sameSigner(_ newApp: URL) -> Bool {
+        var selfCode: SecCode?, selfStatic: SecStaticCode?, requirement: SecRequirement?, newCode: SecStaticCode?
+        guard SecCodeCopySelf([], &selfCode) == errSecSuccess, let sc = selfCode,
+              SecCodeCopyStaticCode(sc, [], &selfStatic) == errSecSuccess, let ss = selfStatic,
+              SecCodeCopyDesignatedRequirement(ss, [], &requirement) == errSecSuccess, let req = requirement,
+              SecStaticCodeCreateWithPath(newApp as CFURL, [], &newCode) == errSecSuccess, let nc = newCode
+        else { return false }
+        let flags = SecCSFlags(rawValue: UInt32(kSecCSCheckAllArchitectures) | UInt32(kSecCSStrictValidate))
+        return SecStaticCodeCheckValidity(nc, flags, req) == errSecSuccess
+    }
+
+    /// zip 을 받아 체크섬을 맞추고 풀어서 서명을 검사한다. 바꿔 끼울 앱과 같은 볼륨의 임시 폴더에 둔다.
+    static func download(_ r: Release, replacing dest: URL) async throws -> (app: URL, work: URL) {
+        let fm = FileManager.default
+        let work = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: dest, create: true)
+        do {
+            guard let shaURL = r.sha else { throw UpdateError("\(r.version) Release 에 체크섬 파일이 없음") }
+            let zipData = try await fetch(r.zip)
+            let shaText = String(decoding: try await fetch(shaURL), as: UTF8.self)
+            let want = shaText.split(separator: "\n")
+                .first { $0.hasSuffix("ChatAlert-\(r.version).zip") }?
+                .split(separator: " ").first.map { $0.lowercased() }
+            let got = SHA256.hash(data: zipData).map { String(format: "%02x", $0) }.joined()
+            guard let want, want == got else { throw UpdateError("받은 파일의 체크섬이 맞지 않음") }
+
+            let zip = work.appendingPathComponent("update.zip")
+            try zipData.write(to: zip)
+            let out = work.appendingPathComponent("new")
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+            p.arguments = ["-x", "-k", zip.path, out.path]
+            try p.run()
+            p.waitUntilExit()
+            guard p.terminationStatus == 0 else { throw UpdateError("zip 을 풀지 못함") }
+            let app = out.appendingPathComponent("ChatAlert.app")
+            guard Bundle(url: app)?.bundleIdentifier == Bundle.main.bundleIdentifier else {
+                throw UpdateError("받은 파일에 ChatAlert 앱이 없음")
+            }
+            guard sameSigner(app) else {
+                throw UpdateError("새 판의 서명이 지금 앱과 달라 자동으로 바꾸지 않았습니다(바꾸면 권한이 풀림).")
+            }
+            return (app, work)
+        } catch {
+            try? fm.removeItem(at: work)
+            throw error
+        }
+    }
+
+    /// 이 앱이 끝나기를 기다렸다가 새 앱으로 바꿔 끼우고 다시 켜는 셸을 띄운다.
+    /// 이 앱과 함께 끝나지 않게 따로 프로세스 그룹을 준다.
+    static func launchReplacer(newApp: URL, dest: URL, work: URL) throws {
+        guard FileManager.default.isWritableFile(atPath: dest.deletingLastPathComponent().path) else {
+            throw UpdateError("\(dest.deletingLastPathComponent().path) 에 쓸 수 없음")
+        }
+        let script = """
+            while /bin/kill -0 "$1" 2>/dev/null; do /bin/sleep 0.2; done
+            if /bin/mv "$3" "$4/old.app"; then
+              /bin/mv "$2" "$3" || /bin/mv "$4/old.app" "$3"
+            fi
+            /usr/bin/open "$3"
+            /bin/rm -rf "$4"
+            """
+        let args = ["/bin/sh", "-c", script, "chatalert-update", String(getpid()), newApp.path, dest.path, work.path]
+        var attr: posix_spawnattr_t? = nil
+        posix_spawnattr_init(&attr)
+        defer { posix_spawnattr_destroy(&attr) }
+        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP))
+        posix_spawnattr_setpgroup(&attr, 0)
+        var cargs = args.map { strdup($0) } + [nil]
+        defer { cargs.forEach { free($0) } }
+        var pid: pid_t = 0
+        let rc = posix_spawn(&pid, "/bin/sh", nil, &attr, &cargs, environ)
+        guard rc == 0 else { throw UpdateError("바꿔 끼울 도우미를 띄우지 못함(\(rc))") }
     }
 }
 
@@ -2405,6 +2677,8 @@ final class SettingsModel: ObservableObject {
     @Published var pollInterval = 0.7
     @Published var mailPollInterval = 2.0
     @Published var logBodyChars = 60.0
+    @Published var autoUpdate = true
+    @Published var autoInstallUpdates = true
 
     @Published var message = ""   // 저장 결과
 
@@ -2431,6 +2705,7 @@ final class SettingsModel: ObservableObject {
         mailEnabled = c.mailEnabled; mailBubble = c.mailBubbleCategories; mailMaxAgeMinutes = c.mailMaxAgeMinutes
         mailOpenWith = c.mailOpenWith; gmailAccount = c.gmailAccount
         pollInterval = c.pollInterval; mailPollInterval = c.mailPollInterval; logBodyChars = Double(c.logBodyChars)
+        autoUpdate = c.autoUpdate; autoInstallUpdates = c.autoInstallUpdates
         message = ""
     }
 
@@ -2471,6 +2746,7 @@ final class SettingsModel: ObservableObject {
         j["mailOpenWith"] = mailOpenWith
         j["gmailAccount"] = gmailAccount.trimmingCharacters(in: .whitespaces)
         j["pollInterval"] = pollInterval; j["mailPollInterval"] = mailPollInterval; j["logBodyChars"] = Int(logBodyChars)
+        j["autoUpdate"] = autoUpdate; j["autoInstallUpdates"] = autoInstallUpdates
         do {
             let data = try JSONSerialization.data(withJSONObject: j, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
             try FileManager.default.createDirectory(atPath: (configPath as NSString).deletingLastPathComponent,
@@ -2575,6 +2851,17 @@ struct SettingsView: View {
                     Text("메일")
                 } footer: {
                     note("고르지 않은 분류(보통 '주요')는 양쪽 끝 모니터에서 빛이 와 가운데에서 만납니다.")
+                }
+
+                Section {
+                    Toggle("새 판을 자동으로 확인 (GitHub Release)", isOn: $m.autoUpdate)
+                    if m.autoUpdate {
+                        Toggle("새 판이 있으면 묻지 않고 설치", isOn: $m.autoInstallUpdates)
+                    }
+                } header: {
+                    Text("업데이트 — 지금 \(appVersion)")
+                } footer: {
+                    note("시작하고 15초 뒤, 그 뒤 6시간마다 확인합니다. 메뉴의 '업데이트 확인…' 으로 바로 확인할 수도 있습니다.")
                 }
 
                 Section("고급") {
