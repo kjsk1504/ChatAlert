@@ -48,9 +48,23 @@ static class Program
             case "--kakao-windows":
                 Diagnostics.KakaoWindows();
                 return 0;
+            case "--settings-shot" when args.Length >= 2:
+            {
+                var wpfShot = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                SettingsWindow.Snapshot(args[1], double.TryParse(args.ElementAtOrDefault(2), out var y) ? y : 0, args.ElementAtOrDefault(3) == "save");
+                return 0;
+            }
+            case "--settings":
+            {
+                // 설정 창만 띄운다(트레이 앱 없이)
+                var wpfSettings = new Application { ShutdownMode = ShutdownMode.OnLastWindowClose };
+                SettingsWindow.Show(() => { });
+                wpfSettings.Run();
+                return 0;
+            }
             case "--set-color" when args.Length >= 3:
             {
-                // 앱 색을 설정 파일에 저장한다(메뉴의 '색 바꾸기'와 같다). 예: --set-color kakao #FEE500 · 기본 색으로: --set-color kakao default
+                // 앱 색을 설정 파일에 저장한다(설정 창에서 색을 고르는 것과 같다). 예: --set-color kakao #FEE500 · 기본 색으로: --set-color kakao default
                 Console = true;
                 if (NoteAppInfo.FromKey(args[1]) is not { } app) { System.Console.WriteLine($"모르는 앱: {args[1]}"); return 2; }
                 var hex = args[2].Equals("default", StringComparison.OrdinalIgnoreCase) ? app.DefaultColor() : args[2];

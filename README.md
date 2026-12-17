@@ -110,17 +110,23 @@ powershell -ExecutionPolicy Bypass -File windows/build.ps1 -Uninstall  # 지우�
 
 설치 위치는 `%LOCALAPPDATA%\Programs\ChatAlert`, 로그는 `%LOCALAPPDATA%\ChatAlert\ChatAlert.log`.
 시작 메뉴에 'ChatAlert' 바로 가기가 생긴다. 처음 켤 때 설정 파일이 없으면 `config.example.json` 을 복사해 만들고 풍선 알림으로 알려 준다 —
-메뉴의 **설정 파일 편집** 으로 열어 `myNames`(내 이름)·`myUserIDs`(Slack 회원 ID)부터 고친다.
+알림이나 종 아이콘을 눌러 **설정 창**에서 내 이름·Slack 사용자 ID 부터 넣는다.
+
+### 설정 창
+
+종 아이콘을 두 번 누르거나 메뉴의 **설정…** 으로 연다. 맥 판 설정 창과 같은 항목·같은 설정 파일 키를 쓴다 —
+나(이름·Slack ID·메일 주소), 앱별 색·빛줄기 방향·내용 숨김, 효과 시간, 분류, 메일, 고급(읽는 주기·로그 글자 수·JSON 직접 편집).
+Windows 에서 뜻이 없는 맥 전용 항목(Apple Mail 분류·카카오톡 Dock 배지·자동 업데이트·Slack 팀 ID)은 창에 없지만,
+저장할 때 파일의 그 값은 그대로 남긴다. 그래서 같은 설정 파일을 맥으로 옮겨도 잃는 값이 없다.
+Windows 에만 있는 항목은 카카오톡 PC 알림 창 감시, 같은 알림 거르는 시간이다. 저장하면 바로 적용된다(Ctrl+S).
 
 ### 트레이 메뉴
 
 작업 표시줄 오른쪽 아래의 종 아이콘(처음엔 `^` 숨겨진 아이콘 안에 있다 — 끌어서 작업 표시줄에 꺼내 두면 편하다)을 누르면:
 
 - **시험: Slack / 카카오톡 / Discord / 문자 / Mail** — 태그·DM·활동 효과를 한 번씩 띄워 본다
-- **색 바꾸기** — 앱마다 지금 색 견본이 보이고, 누르면 색 고르기 창이 뜬다. 고르면 설정 파일(`appColors`)에 저장하고 그 효과를 한 번 띄워 보여 준다.
-  '모두 기본 색으로' 로 되돌린다
 - **일시정지** — 끄고 켠다(멈춘 동안 종에 사선이 그어진다)
-- **설정 파일 편집**(메모장) · **로그 열기** · **Windows 알림 설정 열기**
+- **설정…**(설정 창) · **로그 열기** · **Windows 알림 설정 열기**
 - **로그인 시 자동 실행** · 버전 · 종료
 
 도착 카드의 **확인** 은 그 앱 창을 앞으로 가져온다(카카오톡은 제목이 맞는 채팅방 창, `mailOpenWith: "gmail"` 이면 Gmail).
@@ -141,7 +147,7 @@ powershell -ExecutionPolicy Bypass -File windows/build.ps1 -Uninstall  # 지우�
 - 빛줄기 방향 기본값이 `auto` 다 — 앱 창이 있는 자리의 반대편 끝 모니터에서 출발한다(창이 왼쪽 모니터에 있으면 오른쪽 끝에서,
   창이 안 보이면 주 모니터 기준). `sweepDirections` 에 `left`·`right`·`both` 를 주면 맥 판처럼 고정된다. 맥 판은 아직 `auto` 를 몰라 기본 방향을 쓴다.
 - 메일은 Apple Mail 분류(주요·프로모션…)가 없어 모두 양쪽 빛줄기. 카카오톡 '알림 꺼진 채팅방' 버블(맥의 Dock 배지)은 없다.
-- 설정 창은 없다. 색은 메뉴의 **색 바꾸기** 로, 나머지는 **설정 파일 편집**(메모장)으로 바꾼다. 파일을 저장하면 바로 다시 읽는다. 자동 업데이트는 아직 없다.
+- 자동 업데이트는 아직 없다. 설정 파일을 손으로 고쳐도 저장하면 바로 다시 읽는다.
 
 ### 아직 확인하지 못한 것
 
@@ -160,6 +166,7 @@ powershell -ExecutionPolicy Bypass -File windows/build.ps1 -Uninstall  # 지우�
 | `windows/src/Classify.cs` | 태그·DM·활동 분류(맥 판 규칙), 앱 창 찾기·앞으로 가져오기 |
 | `windows/src/Overlay.cs` | 빛줄기·창 테두리·섬광(투명 최상위 창 위 WPF 애니메이션) |
 | `windows/src/Ui.cs` | 도착 카드·버블 |
+| `windows/src/Settings.cs` | 설정 창(맥 판 설정 창과 같은 키) |
 | `windows/src/Native.cs` | Win32·DWM·SQLite(`winsqlite3.dll`) 호출 |
 | `windows/build.ps1` · `windows/make-icon.py` | 빌드·설치 · 아이콘(`ChatAlert.ico`) 만들기 |
 
@@ -172,6 +179,8 @@ ChatAlert.exe --recent 20              # 최근 알림 20개를 읽어 분류해
 ChatAlert.exe --kakao-windows          # 지금 보이는 카카오톡 창과 알림 창 판정
 ChatAlert.exe --classify slack "제목" "부제" "본문"
 ChatAlert.exe --set-color kakao "#FEE500"   # 앱 색 저장(default 면 기본 색)
+ChatAlert.exe --settings                    # 트레이 앱 없이 설정 창만
+ChatAlert.exe --settings-shot 그림.png [y] [save]   # 화면 밖에 띄운 설정 창을 PNG 로(y: 내려 볼 위치, save: 그대로 저장해 봄)
 ```
 
 시험용 설정 파일은 환경 변수 `CHATALERT_CONFIG` 로 줄 수 있다.

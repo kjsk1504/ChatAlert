@@ -277,32 +277,43 @@ sealed class Config
         return c;
     }
 
-    /// 설정 파일의 한 객체 안 값 하나를 바꿔 저장한다(예: appColors.kakao). value 가 null 이면 그 값을 지운다.
-    /// 다른 항목은 그대로 두고 다시 쓴다(주석은 남지 않는다). 성공하면 true.
-    public static bool SetValue(string section, string key, string? value)
+    /// 설정 파일을 JSON 객체로 읽어 change 로 고친 뒤 다시 쓴다. 고치지 않은 키(맥 판 전용 키·손으로 넣은 키)는 그대로 남는다.
+    /// 주석은 남지 않는다. 실패하면 오류 문구, 성공하면 null.
+    public static string? Update(Action<JsonObject> change, string what)
     {
         try
         {
             Paths.EnsureConfig();
             var opts = new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip };
-            var root = JsonNode.Parse(File.ReadAllText(Paths.Config, Encoding.UTF8), documentOptions: opts) as JsonObject ?? new JsonObject();
-            if (root[section] is not JsonObject obj) { obj = new JsonObject(); root[section] = obj; }
-            if (value == null) obj.Remove(key); else obj[key] = value;
+            JsonObject root;
+            try { root = JsonNode.Parse(File.ReadAllText(Paths.Config, Encoding.UTF8), documentOptions: opts) as JsonObject ?? new JsonObject(); }
+            catch (JsonException) { root = new JsonObject(); }   // 깨진 파일은 창의 값으로 새로 쓴다
+            change(root);
             var write = new JsonSerializerOptions
             {
                 WriteIndented = true, IndentSize = 2,
                 Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,   // 한글을 \uXXXX 로 바꾸지 않는다
             };
-            File.WriteAllText(Paths.Config, root.ToJsonString(write) + "\n", new UTF8Encoding(false));
-            Log.Write($"설정 저장: {section}.{key} = {value ?? "(기본값)"}");
-            return true;
+            // 쓰다 끊겨도 설정이 깨지지 않게 임시 파일에 쓴 뒤 바꿔 끼운다
+            var tmp = Paths.Config + ".tmp";
+            File.WriteAllText(tmp, root.ToJsonString(write) + "\n", new UTF8Encoding(false));
+            File.Move(tmp, Paths.Config, overwrite: true);
+            Log.Write($"설정 저장: {what}");
+            return null;
         }
         catch (Exception e)
         {
-            Log.Write($"설정 저장 실패({section}.{key}): {e.Message}");
-            return false;
+            Log.Write($"설정 저장 실패({what}): {e.Message}");
+            return e.Message;
         }
     }
+
+    /// 설정 파일의 한 객체 안 값 하나를 바꿔 저장한다(예: appColors.kakao). value 가 null 이면 그 값을 지운다.
+    public static bool SetValue(string section, string key, string? value) => Update(root =>
+    {
+        if (root[section] is not JsonObject obj) { obj = new JsonObject(); root[section] = obj; }
+        if (value == null) obj.Remove(key); else obj[key] = value;
+    }, $"{section}.{key} = {value ?? "(기본값)"}") == null;
 
     public static DateTime? Stamp()
     {
