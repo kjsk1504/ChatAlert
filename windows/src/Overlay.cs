@@ -186,13 +186,17 @@ sealed class Sweep
         var target = (appWin is { } aw ? Monitor.At(mons, aw.CenterX, aw.CenterY) : null)
                      ?? mons.FirstOrDefault(m => m.Primary) ?? mons[0];
         int ti = mons.IndexOf(target);
-        // 왼쪽으로 가면 오른쪽 끝 모니터에서, 오른쪽으로 가면 왼쪽 끝 모니터에서 출발해 앱 창까지 온다
-        bool movingLeft = dir == SweepDir.Left;
+        double endX = appWin?.CenterX ?? target.Bounds.CenterX;
+        // 왼쪽으로 가면 오른쪽 끝 모니터에서, 오른쪽으로 가면 왼쪽 끝 모니터에서 출발해 앱 창까지 온다.
+        // 자동이면 도착점이 전체 화면 가운데보다 왼쪽일 때 오른쪽 끝에서 와서, 빛줄기가 늘 반대편 모니터를 가로질러 온다.
+        bool movingLeft = dir == SweepDir.Auto ? endX < (mons[0].Bounds.Left + mons[^1].Bounds.Right) / 2.0
+                                               : dir == SweepDir.Left;
         var path = movingLeft ? mons.Skip(ti).ToList() : mons.Take(ti + 1).ToList();
         double startX = movingLeft ? path.Max(m => m.Bounds.Right) : path.Min(m => m.Bounds.Left);
-        double endX = appWin?.CenterX ?? target.Bounds.CenterX;
         var color = cfg.ColorFor(app);
         double dur = cfg.SweepSeconds, hold = cfg.HoldSeconds;
+        Log.Write($"  빛줄기: {(movingLeft ? "오른쪽 끝 → 왼쪽" : "왼쪽 끝 → 오른쪽")}으로 {target.Name} 까지"
+                  + (dir == SweepDir.Auto ? " (자동)" : ""));
 
         // 1) 빈 투명 창을 먼저 띄운다(창을 만드는 시간 때문에 애니메이션 시작이 밀리지 않게)
         var strips = new List<(Monitor m, LayerWindow w, double y)>();

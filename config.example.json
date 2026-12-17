@@ -16,10 +16,10 @@
     "mail": "#FF7A45"
   },
   "sweepDirections": {
-    "slack": "left",
-    "kakao": "right",
-    "discord": "right",
-    "chatplus": "left",
+    "slack": "auto",
+    "kakao": "auto",
+    "discord": "auto",
+    "chatplus": "auto",
     "mail": "both"
   },
   "bubbleSeconds": 7,

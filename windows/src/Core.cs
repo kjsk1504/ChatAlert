@@ -86,7 +86,8 @@ static class Log
 /// Windows 에는 채팅+ PC 앱이 없어 chatplus 는 '휴대폰 연결(Phone Link)'로 들어오는 문자를 가리킨다.
 enum NoteApp { Slack, Kakao, Discord, ChatPlus, Mail }
 
-enum SweepDir { Left, Right, Both }
+/// 빛줄기 방향. Auto 는 앱 창이 있는 자리의 반대편 끝 모니터에서 출발한다(창이 왼쪽에 있으면 오른쪽 끝에서).
+enum SweepDir { Left, Right, Both, Auto }
 
 enum Kind { Mention, Dm, Activity }
 
@@ -126,8 +127,7 @@ static class NoteAppInfo
     /// 빛줄기 방향 기본값 — Slack·문자는 왼쪽으로, 카카오톡·Discord 는 오른쪽으로, 메일은 양쪽에서 가운데로(맥 판과 같음)
     public static SweepDir DefaultSweep(this NoteApp a) => a switch
     {
-        NoteApp.Slack or NoteApp.ChatPlus => SweepDir.Left,
-        NoteApp.Kakao or NoteApp.Discord => SweepDir.Right,
+        NoteApp.Slack or NoteApp.ChatPlus or NoteApp.Kakao or NoteApp.Discord => SweepDir.Auto,
         _ => SweepDir.Both,
     };
 
@@ -248,6 +248,7 @@ sealed class Config
                     case "left": c.SweepDirs[a] = SweepDir.Left; break;
                     case "right": c.SweepDirs[a] = SweepDir.Right; break;
                     case "both": c.SweepDirs[a] = SweepDir.Both; break;
+                    case "auto": c.SweepDirs[a] = SweepDir.Auto; break;
                 }
             }
         // "windowsSources": {"slack": ["com.squirrel.slack.slack", ...]} — 앱별 알림 발신자 규칙을 통째로 바꾼다
