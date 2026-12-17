@@ -17,6 +17,7 @@ import AppKit
 import QuartzCore
 import SQLite3
 import ServiceManagement
+import SwiftUI
 
 let home = NSHomeDirectory()
 let configPath = home + "/.config/chat-alert/config.json"
@@ -25,7 +26,7 @@ let notifDBPath = home + "/Library/Group Containers/group.com.apple.usernoted/db
 let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "개발판"
 
 /// 설정 파일이 없으면 앱 묶음 안의 예시(Contents/Resources/config.example.json)로 만든다.
-/// 배포판을 처음 켠 맥에서도 '설정 파일 열기'가 열 파일이 있게 한다. 새로 만들었으면 true.
+/// 배포판을 처음 켠 맥에서도 설정 창·JSON 편집이 열 파일이 있게 한다. 새로 만들었으면 true.
 func ensureConfig() -> Bool {
     let fm = FileManager.default
     guard !fm.fileExists(atPath: configPath) else { return false }
@@ -1902,10 +1903,10 @@ final class App: NSObject, NSApplicationDelegate {
             목록에 ChatAlert 가 없으면 [+] 를 눌러 응용 프로그램 폴더의 ChatAlert 를 추가하세요.
             권한을 준 뒤에도 메뉴 막대 아이콘이 ⚠️ 이면 ChatAlert 를 종료했다가 다시 켜세요.
 
-            @태그 감지를 쓰려면 설정 파일의 myNames(내 표시 이름)·myUserIDs(Slack 사용자 ID)를 내 것으로 바꾸세요.
+            @태그 감지를 쓰려면 [설정] 에서 내 표시 이름·Slack 사용자 ID 를 넣으세요(메뉴 막대 아이콘 → 설정…).
             """
         a.addButton(withTitle: "전체 디스크 접근 권한 열기")
-        a.addButton(withTitle: "설정 파일 열기")
+        a.addButton(withTitle: "설정 열기")
         a.addButton(withTitle: "닫기")
         // 체크 상자는 '로그인 시 자동 실행' 으로 쓴다 (개발판은 LaunchAgent 가 이미 맡는다)
         if !LoginItem.byLaunchAgent {
@@ -1918,7 +1919,7 @@ final class App: NSObject, NSApplicationDelegate {
         refreshLoginItem()
         switch r {
         case .alertFirstButtonReturn: openPrivacy()
-        case .alertSecondButtonReturn: openConfig()
+        case .alertSecondButtonReturn: openSettings()
         default: break
         }
     }
@@ -2184,6 +2185,7 @@ final class App: NSObject, NSApplicationDelegate {
     // 메뉴 막대
 
     private func setupMenu() {
+        setupEditMenu()
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
         // 아이콘을 눌렀을 때 어떤 프로그램인지 맨 위에 보인다(2026-12-16 사용자 지시)
@@ -2219,7 +2221,10 @@ final class App: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         pauseItem = item("일시정지", #selector(togglePause))
         menu.addItem(pauseItem)
-        menu.addItem(item("설정 파일 열기", #selector(openConfig)))
+        let settings = item("설정…", #selector(openSettings))
+        settings.keyEquivalent = ","
+        menu.addItem(settings)
+        menu.addItem(item("설정 파일(JSON) 직접 편집", #selector(openConfig)))
         menu.addItem(item("로그 열기", #selector(openLog)))
         menu.addItem(item("전체 디스크 접근 권한 설정 열기", #selector(openPrivacy)))
         menu.addItem(item("손쉬운 사용 권한 설정 열기", #selector(openAccessibility)))
@@ -2251,6 +2256,31 @@ final class App: NSObject, NSApplicationDelegate {
     @objc private func toggleLoginItem() {
         LoginItem.set(!LoginItem.enabled)
         refreshLoginItem()
+    }
+
+    /// 메뉴 막대 앱(LSUIElement)은 주 메뉴가 없어 설정 창 입력란에서 ⌘X·⌘C·⌘V·⌘A·⌘Z·⌘W 가 먹지 않는다.
+    /// 화면에 보이지 않는 주 메뉴에 편집 항목을 달아 단축키만 살린다.
+    private func setupEditMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(NSMenuItem(title: "창 닫기", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: "편집")
+        edit.addItem(NSMenuItem(title: "실행 취소", action: Selector(("undo:")), keyEquivalent: "z"))
+        let redo = NSMenuItem(title: "다시 실행", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(redo)
+        edit.addItem(.separator())
+        edit.addItem(NSMenuItem(title: "오려두기", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
+        edit.addItem(NSMenuItem(title: "복사하기", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+        edit.addItem(NSMenuItem(title: "붙이기", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+        edit.addItem(NSMenuItem(title: "전체 선택", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        editItem.submenu = edit
+        main.addItem(editItem)
+        NSApp.mainMenu = main
     }
 
     private func item(_ title: String, _ sel: Selector) -> NSMenuItem {
@@ -2288,7 +2318,31 @@ final class App: NSObject, NSApplicationDelegate {
         log(paused ? "일시정지" : "다시 시작")
         tick()
     }
-    @objc private func openConfig() { NSWorkspace.shared.open(URL(fileURLWithPath: configPath)) }
+    /// JSON 은 텍스트 편집기로 연다 — 기본 앱으로 열면 .json 이 Xcode 에 묶인 맥에서 Xcode 설치 창이 뜬다(2026-12-17 실측)
+    @objc private func openConfig() { openConfigInTextEdit() }
+
+    private var settingsWindow: NSWindow?
+    private var settingsModel: SettingsModel?
+    /// 설정 창 — 열 때마다 config.json 을 새로 읽는다(그사이 JSON 을 손으로 고쳤을 수 있다)
+    @objc func openSettings() {
+        if let w = settingsWindow {
+            if !w.isVisible { settingsModel?.reload() }
+        } else {
+            let model = SettingsModel()
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 760),
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                             backing: .buffered, defer: false)
+            w.title = "ChatAlert 설정"
+            w.isReleasedWhenClosed = false
+            w.contentViewController = NSHostingController(rootView: SettingsView(m: model, close: { [weak w] in w?.close() }))
+            w.setContentSize(NSSize(width: 620, height: 760))
+            w.center()
+            settingsWindow = w
+            settingsModel = model
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
     @objc private func openLog() { NSWorkspace.shared.open(URL(fileURLWithPath: logPath)) }
     @objc private func openPrivacy() {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
@@ -2299,6 +2353,274 @@ final class App: NSObject, NSApplicationDelegate {
     @objc private func quit() {
         log("종료")
         exit(0)   // 정상 종료(0)면 LaunchAgent 가 다시 띄우지 않는다
+    }
+}
+
+// MARK: - 설정 창
+
+/// JSON 설정 파일을 텍스트 편집기로 연다
+func openConfigInTextEdit() {
+    _ = ensureConfig()
+    let url = URL(fileURLWithPath: configPath)
+    if let te = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.TextEdit") {
+        NSWorkspace.shared.open([url], withApplicationAt: te, configuration: NSWorkspace.OpenConfiguration())
+    } else {
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+}
+
+/// 설정 창이 고치는 값. 열 때 config.json 을 읽고 [저장] 할 때 다시 쓴다.
+/// 창에 없는 키(손으로 넣은 키·앞으로 늘어날 키)는 그대로 남긴다. 앱은 파일이 바뀐 것을 보고 바로 다시 읽는다.
+final class SettingsModel: ObservableObject {
+    // 나
+    @Published var names = ""
+    @Published var userIDs = ""
+    @Published var emails = ""
+    // 앱별
+    @Published var colors: [NoteApp: Color] = [:]
+    @Published var dirs: [NoteApp: SweepDir] = [:]
+    @Published var hide: Set<NoteApp> = []
+    // 효과
+    @Published var sweepSeconds = 1.3
+    @Published var holdSeconds = 2.8
+    @Published var cardSeconds = 15.0
+    @Published var bubbleSeconds = 7.0
+    @Published var bubbleMax = 4.0
+    @Published var bubbleOnMainScreen = true
+    @Published var mainScreenBubbleOffset = 96.0
+    @Published var quietWhenAppFrontmost = false
+    // 분류
+    @Published var dmTitleHeuristic = true
+    @Published var discordChannelHeuristic = true
+    @Published var kakaoMutedBubble = true
+    @Published var kakaoMutedWaitSeconds = 8.0
+    @Published var teamID = ""
+    // 메일
+    @Published var mailEnabled = true
+    @Published var mailBubble: Set<Int> = []
+    @Published var mailMaxAgeMinutes = 30.0
+    @Published var mailOpenWith = "mail"
+    @Published var gmailAccount = ""
+    // 고급
+    @Published var pollInterval = 0.7
+    @Published var mailPollInterval = 2.0
+    @Published var logBodyChars = 60.0
+
+    @Published var message = ""   // 저장 결과
+
+    static let mailCategories: [(Int, String, String)] = [
+        (0, "primary", "주요"), (1, "transactions", "거래"), (2, "updates", "업데이트"), (3, "promotions", "프로모션")]
+
+    init() { reload() }
+
+    func reload() {
+        let c = Config.load()
+        names = c.myNames.joined(separator: ", ")
+        userIDs = c.myUserIDs.joined(separator: ", ")
+        emails = c.myEmails.joined(separator: ", ")
+        colors = Dictionary(uniqueKeysWithValues: NoteApp.allCases.map { ($0, Color(nsColor: c.color(for: $0))) })
+        dirs = c.sweepDir
+        hide = c.hideContentApps
+        sweepSeconds = c.sweepSeconds; holdSeconds = c.holdSeconds; cardSeconds = c.cardSeconds
+        bubbleSeconds = c.bubbleSeconds; bubbleMax = Double(c.bubbleMax)
+        bubbleOnMainScreen = c.bubbleOnMainScreen; mainScreenBubbleOffset = c.mainScreenBubbleOffset
+        quietWhenAppFrontmost = c.quietWhenAppFrontmost
+        dmTitleHeuristic = c.dmTitleHeuristic; discordChannelHeuristic = c.discordChannelHeuristic
+        kakaoMutedBubble = c.kakaoMutedBubble; kakaoMutedWaitSeconds = c.kakaoMutedWaitSeconds
+        teamID = c.teamID
+        mailEnabled = c.mailEnabled; mailBubble = c.mailBubbleCategories; mailMaxAgeMinutes = c.mailMaxAgeMinutes
+        mailOpenWith = c.mailOpenWith; gmailAccount = c.gmailAccount
+        pollInterval = c.pollInterval; mailPollInterval = c.mailPollInterval; logBodyChars = Double(c.logBodyChars)
+        message = ""
+    }
+
+    /// "홍길동, Gildong" → ["홍길동", "Gildong"] (쉼표·줄바꿈으로 나눈다)
+    static func list(_ s: String) -> [String] {
+        s.split(whereSeparator: { $0 == "," || $0 == "\n" })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    static func hex(_ c: Color) -> String {
+        let n = NSColor(c).usingColorSpace(.sRGB) ?? .white
+        func b(_ x: CGFloat) -> Int { Int((min(max(x, 0), 1) * 255).rounded()) }
+        return String(format: "#%02X%02X%02X", b(n.redComponent), b(n.greenComponent), b(n.blueComponent))
+    }
+
+    func save() {
+        var j: [String: Any] = [:]
+        if let d = FileManager.default.contents(atPath: configPath),
+           let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] { j = o }
+        j["myNames"] = Self.list(names)
+        j["myUserIDs"] = Self.list(userIDs)
+        j["myEmails"] = Self.list(emails)
+        j["appColors"] = Dictionary(uniqueKeysWithValues: NoteApp.allCases.map { ($0.rawValue, Self.hex(colors[$0] ?? .white)) })
+        j["sweepDirections"] = Dictionary(uniqueKeysWithValues: NoteApp.allCases.map { ($0.rawValue, (dirs[$0] ?? $0.defaultSweep).rawValue) })
+        j["hideContent"] = NoteApp.allCases.filter { hide.contains($0) }.map(\.rawValue)
+        j["sweepSeconds"] = sweepSeconds; j["holdSeconds"] = holdSeconds; j["cardSeconds"] = cardSeconds
+        j["bubbleSeconds"] = bubbleSeconds; j["bubbleMax"] = Int(bubbleMax)
+        j["bubbleOnMainScreen"] = bubbleOnMainScreen; j["mainScreenBubbleOffset"] = mainScreenBubbleOffset
+        j["quietWhenAppFrontmost"] = quietWhenAppFrontmost
+        j.removeValue(forKey: "quietWhenSlackFrontmost")   // 예전 키 — 새 키와 어긋나지 않게 뺀다
+        j["dmTitleHeuristic"] = dmTitleHeuristic; j["discordChannelHeuristic"] = discordChannelHeuristic
+        j["kakaoMutedBubble"] = kakaoMutedBubble; j["kakaoMutedWaitSeconds"] = kakaoMutedWaitSeconds
+        j["teamID"] = teamID.trimmingCharacters(in: .whitespaces)
+        j["mailEnabled"] = mailEnabled
+        j["mailBubbleCategories"] = Self.mailCategories.filter { mailBubble.contains($0.0) }.map { $0.1 }
+        j["mailMaxAgeMinutes"] = mailMaxAgeMinutes
+        j["mailOpenWith"] = mailOpenWith
+        j["gmailAccount"] = gmailAccount.trimmingCharacters(in: .whitespaces)
+        j["pollInterval"] = pollInterval; j["mailPollInterval"] = mailPollInterval; j["logBodyChars"] = Int(logBodyChars)
+        do {
+            let data = try JSONSerialization.data(withJSONObject: j, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+            try FileManager.default.createDirectory(atPath: (configPath as NSString).deletingLastPathComponent,
+                                                    withIntermediateDirectories: true)
+            try data.write(to: URL(fileURLWithPath: configPath), options: .atomic)
+            log("설정 창에서 저장")
+            message = "저장했습니다 — 바로 적용됩니다"
+        } catch {
+            log("설정 저장 실패: \(error.localizedDescription)")
+            message = "저장하지 못했습니다: \(error.localizedDescription)"
+        }
+    }
+}
+
+struct SettingsView: View {
+    @ObservedObject var m: SettingsModel
+    var close: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    TextField("내 표시 이름", text: $m.names, prompt: Text("홍길동, Gildong"))
+                    TextField("Slack 사용자 ID", text: $m.userIDs, prompt: Text("U0XXXXXXXXX"))
+                    TextField("내 메일 주소", text: $m.emails, prompt: Text("me@example.com"))
+                } header: {
+                    Text("나")
+                } footer: {
+                    note("여러 개는 쉼표로 나눕니다. 메시지에 이름·ID 가 들어 있으면 @태그로 봅니다. 내 주소에서 온 메일은 띄우지 않습니다.")
+                }
+
+                Section {
+                    ForEach(NoteApp.allCases, id: \.self) { a in
+                        HStack(spacing: 12) {
+                            Text(a.label).frame(width: 64, alignment: .leading)
+                            ColorPicker("", selection: Binding(get: { m.colors[a] ?? .white }, set: { m.colors[a] = $0 }),
+                                        supportsOpacity: false)
+                                .labelsHidden()
+                            Picker("", selection: Binding(get: { m.dirs[a] ?? a.defaultSweep }, set: { m.dirs[a] = $0 })) {
+                                Text("← 왼쪽으로").tag(SweepDir.left)
+                                Text("오른쪽으로 →").tag(SweepDir.right)
+                                Text("양쪽 → 가운데").tag(SweepDir.both)
+                            }
+                            .labelsHidden()
+                            .frame(width: 150)
+                            Spacer()
+                            Toggle("내용 숨김", isOn: Binding(get: { m.hide.contains(a) },
+                                                           set: { if $0 { m.hide.insert(a) } else { m.hide.remove(a) } }))
+                        }
+                    }
+                } header: {
+                    Text("앱별 색·빛줄기 방향")
+                } footer: {
+                    note("내용 숨김을 켠 앱은 보낸 사람·본문 없이 '새 메시지가 왔습니다'만 띄웁니다.")
+                }
+
+                Section("효과") {
+                    num("빛줄기가 지나가는 시간", $m.sweepSeconds, 0.3...5, 0.1, "초")
+                    num("도착 뒤 테두리가 남는 시간", $m.holdSeconds, 0.5...10, 0.1, "초")
+                    num("태그·DM 카드가 남는 시간", $m.cardSeconds, 3...120, 1, "초")
+                    num("버블이 떠 있는 시간", $m.bubbleSeconds, 1...60, 1, "초")
+                    num("모니터마다 버블 최대 수", $m.bubbleMax, 1...10, 1, "개")
+                    Toggle("주 모니터에도 버블 띄우기", isOn: $m.bubbleOnMainScreen)
+                    if m.bubbleOnMainScreen {
+                        num("주 모니터에서 버블을 내리는 높이", $m.mainScreenBubbleOffset, 0...400, 4, "pt")
+                    }
+                    Toggle("그 앱을 보고 있을 때는 띄우지 않기", isOn: $m.quietWhenAppFrontmost)
+                }
+
+                Section("분류") {
+                    Toggle("Slack: 제목 모양으로 1:1 DM 추정", isOn: $m.dmTitleHeuristic)
+                    TextField("Slack 팀 ID", text: $m.teamID, prompt: Text("비우면 자동으로 찾음"))
+                    Toggle("Discord: (#채널) 표시로 서버 채널 가려내기", isOn: $m.discordChannelHeuristic)
+                    Toggle("카카오톡: 알림 꺼진 채팅방도 버블로 (손쉬운 사용 권한 필요)", isOn: $m.kakaoMutedBubble)
+                    if m.kakaoMutedBubble {
+                        num("배지가 는 뒤 알림을 기다리는 시간", $m.kakaoMutedWaitSeconds, 1...30, 1, "초")
+                    }
+                }
+
+                Section {
+                    Toggle("새 메일 알림 (Apple Mail)", isOn: $m.mailEnabled)
+                    if m.mailEnabled {
+                        LabeledContent("버블로만 띄울 분류") {
+                            HStack {
+                                ForEach(SettingsModel.mailCategories, id: \.0) { c in
+                                    Toggle(c.2, isOn: Binding(get: { m.mailBubble.contains(c.0) },
+                                                              set: { if $0 { m.mailBubble.insert(c.0) } else { m.mailBubble.remove(c.0) } }))
+                                        .toggleStyle(.checkbox)
+                                }
+                            }
+                        }
+                        num("이보다 오래된 메일은 무시", $m.mailMaxAgeMinutes, 1...1440, 5, "분")
+                        Picker("[확인] 으로 열 곳", selection: $m.mailOpenWith) {
+                            Text("Apple Mail").tag("mail")
+                            Text("Chrome 의 Gmail").tag("gmail")
+                        }
+                        if m.mailOpenWith == "gmail" {
+                            TextField("Gmail 계정", text: $m.gmailAccount, prompt: Text("비우면 Mail 계정 주소로 찾음"))
+                        }
+                    }
+                } header: {
+                    Text("메일")
+                } footer: {
+                    note("고르지 않은 분류(보통 '주요')는 양쪽 끝 모니터에서 빛이 와 가운데에서 만납니다.")
+                }
+
+                Section("고급") {
+                    num("알림 기록을 읽는 주기", $m.pollInterval, 0.3...5, 0.1, "초")
+                    num("메일 색인을 읽는 주기", $m.mailPollInterval, 0.5...30, 0.5, "초")
+                    num("로그에 남길 본문 글자 수", $m.logBodyChars, 0...500, 10, "자")
+                    HStack {
+                        Button("JSON 파일 직접 편집") { openConfigInTextEdit() }
+                        Button("Finder 에서 보기") {
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: configPath)])
+                        }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+
+            Divider()
+            HStack {
+                Text(m.message).font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Button("되돌리기") { m.reload() }
+                Button("닫기") { close() }.keyboardShortcut(.cancelAction)
+                Button("저장") { m.save() }
+                    .keyboardShortcut("s", modifiers: .command)
+                    .buttonStyle(.borderedProminent)
+            }
+            .padding(12)
+        }
+        .frame(minWidth: 560, minHeight: 520)
+    }
+
+    private func note(_ s: String) -> some View {
+        Text(s).font(.caption).foregroundStyle(.secondary)
+    }
+
+    /// 숫자 한 줄: 이름 … 값 단위 [−|+]
+    private func num(_ title: String, _ v: Binding<Double>, _ r: ClosedRange<Double>, _ step: Double, _ unit: String) -> some View {
+        Stepper(value: v, in: r, step: step) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(String(format: step < 1 ? "%.1f" : "%.0f", v.wrappedValue) + " " + unit)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 }
 
