@@ -66,6 +66,9 @@ cat > "$AGENT" <<EOF
 <plist version="1.0">
 <dict>
   <key>Label</key><string>$LABEL</string>
+  <!-- 시스템 설정 '백그라운드 앱 활동' 에 서명 인증서 주인 이름(예: 재석 김) 대신 이 앱의 이름·아이콘이 보이게 한다 -->
+  <key>AssociatedBundleIdentifiers</key>
+  <array><string>$LABEL</string></array>
   <key>ProgramArguments</key>
   <array><string>$APP/Contents/MacOS/ChatAlert</string></array>
   <key>RunAtLoad</key><true/>
