@@ -117,6 +117,8 @@ powershell -ExecutionPolicy Bypass -File windows/build.ps1 -Uninstall  # 지우�
 작업 표시줄 오른쪽 아래의 종 아이콘(처음엔 `^` 숨겨진 아이콘 안에 있다 — 끌어서 작업 표시줄에 꺼내 두면 편하다)을 누르면:
 
 - **시험: Slack / 카카오톡 / Discord / 문자 / Mail** — 태그·DM·활동 효과를 한 번씩 띄워 본다
+- **색 바꾸기** — 앱마다 지금 색 견본이 보이고, 누르면 색 고르기 창이 뜬다. 고르면 설정 파일(`appColors`)에 저장하고 그 효과를 한 번 띄워 보여 준다.
+  '모두 기본 색으로' 로 되돌린다
 - **일시정지** — 끄고 켠다(멈춘 동안 종에 사선이 그어진다)
 - **설정 파일 편집**(메모장) · **로그 열기** · **Windows 알림 설정 열기**
 - **로그인 시 자동 실행** · 버전 · 종료
@@ -139,7 +141,7 @@ powershell -ExecutionPolicy Bypass -File windows/build.ps1 -Uninstall  # 지우�
 - 빛줄기 방향 기본값이 `auto` 다 — 앱 창이 있는 자리의 반대편 끝 모니터에서 출발한다(창이 왼쪽 모니터에 있으면 오른쪽 끝에서,
   창이 안 보이면 주 모니터 기준). `sweepDirections` 에 `left`·`right`·`both` 를 주면 맥 판처럼 고정된다. 맥 판은 아직 `auto` 를 몰라 기본 방향을 쓴다.
 - 메일은 Apple Mail 분류(주요·프로모션…)가 없어 모두 양쪽 빛줄기. 카카오톡 '알림 꺼진 채팅방' 버블(맥의 Dock 배지)은 없다.
-- 설정 창 대신 메뉴의 **설정 파일 편집**(메모장)으로 바꾼다. 파일을 저장하면 바로 다시 읽는다. 자동 업데이트는 아직 없다.
+- 설정 창은 없다. 색은 메뉴의 **색 바꾸기** 로, 나머지는 **설정 파일 편집**(메모장)으로 바꾼다. 파일을 저장하면 바로 다시 읽는다. 자동 업데이트는 아직 없다.
 
 ### 아직 확인하지 못한 것
 
@@ -169,6 +171,7 @@ ChatAlert.exe --sources                # 알림 기록의 발신자와 지켜보
 ChatAlert.exe --recent 20              # 최근 알림 20개를 읽어 분류해 보임(띄우지 않음)
 ChatAlert.exe --kakao-windows          # 지금 보이는 카카오톡 창과 알림 창 판정
 ChatAlert.exe --classify slack "제목" "부제" "본문"
+ChatAlert.exe --set-color kakao "#FEE500"   # 앱 색 저장(default 면 기본 색)
 ```
 
 시험용 설정 파일은 환경 변수 `CHATALERT_CONFIG` 로 줄 수 있다.

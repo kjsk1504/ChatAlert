@@ -48,6 +48,15 @@ static class Program
             case "--kakao-windows":
                 Diagnostics.KakaoWindows();
                 return 0;
+            case "--set-color" when args.Length >= 3:
+            {
+                // 앱 색을 설정 파일에 저장한다(메뉴의 '색 바꾸기'와 같다). 예: --set-color kakao #FEE500 · 기본 색으로: --set-color kakao default
+                Console = true;
+                if (NoteAppInfo.FromKey(args[1]) is not { } app) { System.Console.WriteLine($"모르는 앱: {args[1]}"); return 2; }
+                var hex = args[2].Equals("default", StringComparison.OrdinalIgnoreCase) ? app.DefaultColor() : args[2];
+                if (ColorUtil.Parse(hex) is not { } c) { System.Console.WriteLine($"#RRGGBB 꼴이 아님: {hex}"); return 2; }
+                return Config.SetValue("appColors", app.Key(), $"#{c.R:X2}{c.G:X2}{c.B:X2}") ? 0 : 1;
+            }
         }
 
         var demo = cmd == "--demo" ? (args.ElementAtOrDefault(1) ?? "mention") : null;

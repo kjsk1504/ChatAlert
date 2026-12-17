@@ -9,6 +9,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Windows.Media;
 
 namespace ChatAlert;
@@ -274,6 +275,33 @@ sealed class Config
         if (Bool("kakaoPopupWatch") is { } kp) c.KakaoPopupWatch = kp;
         if (Num("duplicateWindowSeconds") is { } dw) c.DuplicateWindowSeconds = Math.Max(0, dw);
         return c;
+    }
+
+    /// 설정 파일의 한 객체 안 값 하나를 바꿔 저장한다(예: appColors.kakao). value 가 null 이면 그 값을 지운다.
+    /// 다른 항목은 그대로 두고 다시 쓴다(주석은 남지 않는다). 성공하면 true.
+    public static bool SetValue(string section, string key, string? value)
+    {
+        try
+        {
+            Paths.EnsureConfig();
+            var opts = new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip };
+            var root = JsonNode.Parse(File.ReadAllText(Paths.Config, Encoding.UTF8), documentOptions: opts) as JsonObject ?? new JsonObject();
+            if (root[section] is not JsonObject obj) { obj = new JsonObject(); root[section] = obj; }
+            if (value == null) obj.Remove(key); else obj[key] = value;
+            var write = new JsonSerializerOptions
+            {
+                WriteIndented = true, IndentSize = 2,
+                Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,   // 한글을 \uXXXX 로 바꾸지 않는다
+            };
+            File.WriteAllText(Paths.Config, root.ToJsonString(write) + "\n", new UTF8Encoding(false));
+            Log.Write($"설정 저장: {section}.{key} = {value ?? "(기본값)"}");
+            return true;
+        }
+        catch (Exception e)
+        {
+            Log.Write($"설정 저장 실패({section}.{key}): {e.Message}");
+            return false;
+        }
     }
 
     public static DateTime? Stamp()

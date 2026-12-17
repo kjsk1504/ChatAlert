@@ -229,6 +229,7 @@ sealed class Controller
             }
             menu.Items.Add(parent);
         }
+        menu.Items.Add(ColorMenu());
         menu.Items.Add(new ToolStripSeparator());
         pauseItem = new ToolStripMenuItem("일시정지", null, (_, _) => TogglePause());
         menu.Items.Add(pauseItem);
@@ -242,6 +243,90 @@ sealed class Controller
         menu.Items.Add(new ToolStripMenuItem("버전 " + Paths.Version) { Enabled = false });
         menu.Items.Add(new ToolStripMenuItem("종료", null, (_, _) => Quit()));
         tray = new NotifyIcon { Icon = iconOn, Text = "ChatAlert", ContextMenuStrip = menu, Visible = true };
+    }
+
+    /// 색 바꾸기: 앱마다 지금 색 견본을 보여 주고, 누르면 색 고르기 창을 띄워 설정 파일(appColors)에 저장한다.
+    /// 고르면 그 앱의 효과를 한 번 띄워 새 색을 바로 보여 준다.
+    ToolStripMenuItem ColorMenu()
+    {
+        var parent = new ToolStripMenuItem("색 바꾸기");
+        var items = new Dictionary<NoteApp, ToolStripMenuItem>();
+        foreach (var a in NoteAppInfo.All)
+        {
+            var item = new ToolStripMenuItem(a.Label(), null, (_, _) => PickColor(a));
+            items[a] = item;
+            parent.DropDownItems.Add(item);
+        }
+        parent.DropDownItems.Add(new ToolStripSeparator());
+        var reset = new ToolStripMenuItem("모두 기본 색으로", null, (_, _) =>
+        {
+            foreach (var a in NoteAppInfo.All) Config.SetValue("appColors", a.Key(), a.DefaultColor());
+            ReloadConfig();
+        });
+        parent.DropDownItems.Add(reset);
+        // 메뉴를 열 때마다 견본을 지금 설정에 맞춘다(설정 파일을 직접 고친 경우도)
+        parent.DropDownOpening += (_, _) =>
+        {
+            foreach (var (a, item) in items)
+            {
+                var c = cfg.ColorFor(a);
+                item.Image?.Dispose();
+                item.Image = Swatch(System.Drawing.Color.FromArgb(c.R, c.G, c.B));
+                item.Text = $"{a.Label()}    #{c.R:X2}{c.G:X2}{c.B:X2}";
+            }
+        };
+        return parent;
+    }
+
+    static Bitmap Swatch(System.Drawing.Color c)
+    {
+        var bmp = new Bitmap(16, 16);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using var b = new SolidBrush(c);
+        using var p = new Pen(System.Drawing.Color.FromArgb(120, 0, 0, 0));
+        g.FillEllipse(b, 1, 1, 13, 13);
+        g.DrawEllipse(p, 1, 1, 13, 13);
+        return bmp;
+    }
+
+    void PickColor(NoteApp a)
+    {
+        var cur = cfg.ColorFor(a);
+        // 트레이에는 부모 창이 없어 색 창이 다른 창 뒤에 숨을 수 있으므로, 보이지 않는 맨 위 창을 주인으로 쓴다
+        using var owner = new Form
+        {
+            ShowInTaskbar = false, TopMost = true, FormBorderStyle = FormBorderStyle.None,
+            StartPosition = FormStartPosition.Manual, Location = Cursor.Position, Size = new System.Drawing.Size(1, 1), Opacity = 0,
+        };
+        owner.Show();
+        owner.Activate();
+        using var dlg = new ColorDialog
+        {
+            FullOpen = true, AnyColor = true,
+            Color = System.Drawing.Color.FromArgb(cur.R, cur.G, cur.B),
+            // 사용자 지정 색 칸에 앱들의 기본 색을 넣어 둔다(되돌리기 쉽게). 값은 0x00BBGGRR.
+            CustomColors = NoteAppInfo.All.Select(x => ColorUtil.Parse(x.DefaultColor())!.Value)
+                .Select(c => c.R | (c.G << 8) | (c.B << 16)).ToArray(),
+        };
+        var ok = dlg.ShowDialog(owner) == DialogResult.OK;
+        owner.Close();
+        if (!ok) return;
+        var hex = $"#{dlg.Color.R:X2}{dlg.Color.G:X2}{dlg.Color.B:X2}";
+        if (!Config.SetValue("appColors", a.Key(), hex))
+        {
+            tray?.ShowBalloonTip(5000, "색을 저장하지 못했습니다", "로그를 보세요.", ToolTipIcon.Warning);
+            return;
+        }
+        ReloadConfig();
+        RunDemo(a == NoteApp.Mail ? "mail-dm" : $"{a.Key()}-mention");
+    }
+
+    /// 설정 파일을 바로 다시 읽는다(다음 주기를 기다리지 않게)
+    void ReloadConfig()
+    {
+        cfgStamp = Config.Stamp();
+        cfg = Config.Load();
     }
 
     ToolStripMenuItem DemoItem(string title, NoteApp a, string what) =>
