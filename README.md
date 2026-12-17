@@ -1,6 +1,7 @@
 # ChatAlert
 
-Slack·카카오톡·Discord·채팅+ 알림과 새 메일을 여러 모니터에 눈에 띄게 다시 보여 주는 macOS 메뉴 막대 앱.
+Slack·카카오톡·Discord·채팅+ 알림과 새 메일을 여러 모니터에 눈에 띄게 다시 보여 주는 앱.
+macOS 메뉴 막대 앱(이 저장소 맨 위, `ChatAlert.swift`)과 Windows 작업 표시줄 트레이 앱(`windows/`, [아래 절](#windows-판-windows))이 있다.
 
 - 나를 @태그하거나 1:1 로 온 메시지 → 그 앱 창까지 모니터를 가로지르는 빛줄기와 도착 카드
 - 새 메일(주요) → 양쪽 끝 모니터에서 빛이 와 가운데에서 만남
@@ -9,6 +10,8 @@ Slack·카카오톡·Discord·채팅+ 알림과 새 메일을 여러 모니터�
 - 카카오톡·Discord·채팅+ 는 기본으로 보낸 사람·본문을 숨긴다
 
 ## 요구 사항
+
+Windows 판의 요구 사항·설치는 [Windows 판](#windows-판-windows) 절에 있다. 여기부터 '시험' 절까지는 맥 판 이야기다.
 
 - macOS 14 이상 (Apple 실리콘·Intel). 소스에서 빌드할 때만 Xcode 명령줄 도구(`swiftc`)
 - **전체 디스크 접근 권한**: macOS 알림 기록과 Apple Mail 메일 색인을 읽는다
@@ -90,9 +93,14 @@ ChatAlert 를 `-` 로 지우고 다시 추가한다.
 같은 효과(빛줄기·도착 카드·버블)를 Windows 에서 보여 주는 C#·WPF 판. 맥 판과 같은 설정 파일
 (`%USERPROFILE%\.config\chat-alert\config.json`)을 읽는다. 작업 표시줄 오른쪽 아래(숨겨진 아이콘)의 종 아이콘이 메뉴다.
 
-### 설치
+### 요구 사항
 
-.NET 9 SDK 가 있어야 빌드된다(실행에는 .NET 9 데스크톱 런타임).
+- Windows 10(1903 이상)·11, 모니터 여러 대·배율(DPI)이 서로 달라도 된다
+- 빌드: [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0) · 실행: .NET 9 데스크톱 런타임(SDK 에 들어 있다)
+- 따로 줄 권한은 없다(관리자 권한도 필요 없다). 대신 **Windows 설정 > 시스템 > 알림** 에서 지켜볼 앱의 알림이 켜져 있어야 한다
+- 휴대폰 알림을 받으려면 **휴대폰 연결(Phone Link)** 앱에서 휴대폰을 연결하고, 앱 설정의 알림 항목에서 보여 줄 앱(Slack·카카오톡·Discord·메시지)을 켠다
+
+### 설치
 
 ```bash
 powershell -ExecutionPolicy Bypass -File windows/build.ps1             # 빌드 → %LOCALAPPDATA%\Programs\ChatAlert 설치 → 로그인 시 자동 실행 → 시작
@@ -100,7 +108,20 @@ powershell -ExecutionPolicy Bypass -File windows/build.ps1 -NoStart    # 빌드�
 powershell -ExecutionPolicy Bypass -File windows/build.ps1 -Uninstall  # 지우기(설정·로그는 남김)
 ```
 
-관리자 권한이나 따로 줄 권한은 없다. 로그: `%LOCALAPPDATA%\ChatAlert\ChatAlert.log`
+설치 위치는 `%LOCALAPPDATA%\Programs\ChatAlert`, 로그는 `%LOCALAPPDATA%\ChatAlert\ChatAlert.log`.
+시작 메뉴에 'ChatAlert' 바로 가기가 생긴다. 처음 켤 때 설정 파일이 없으면 `config.example.json` 을 복사해 만들고 풍선 알림으로 알려 준다 —
+메뉴의 **설정 파일 편집** 으로 열어 `myNames`(내 이름)·`myUserIDs`(Slack 회원 ID)부터 고친다.
+
+### 트레이 메뉴
+
+작업 표시줄 오른쪽 아래의 종 아이콘(처음엔 `^` 숨겨진 아이콘 안에 있다 — 끌어서 작업 표시줄에 꺼내 두면 편하다)을 누르면:
+
+- **시험: Slack / 카카오톡 / Discord / 문자 / Mail** — 태그·DM·활동 효과를 한 번씩 띄워 본다
+- **일시정지** — 끄고 켠다(멈춘 동안 종에 사선이 그어진다)
+- **설정 파일 편집**(메모장) · **로그 열기** · **Windows 알림 설정 열기**
+- **로그인 시 자동 실행** · 버전 · 종료
+
+도착 카드의 **확인** 은 그 앱 창을 앞으로 가져온다(카카오톡은 제목이 맞는 채팅방 창, `mailOpenWith: "gmail"` 이면 Gmail).
 
 ### 알림을 어디서 읽나
 
@@ -119,6 +140,26 @@ powershell -ExecutionPolicy Bypass -File windows/build.ps1 -Uninstall  # 지우�
   창이 안 보이면 주 모니터 기준). `sweepDirections` 에 `left`·`right`·`both` 를 주면 맥 판처럼 고정된다. 맥 판은 아직 `auto` 를 몰라 기본 방향을 쓴다.
 - 메일은 Apple Mail 분류(주요·프로모션…)가 없어 모두 양쪽 빛줄기. 카카오톡 '알림 꺼진 채팅방' 버블(맥의 Dock 배지)은 없다.
 - 설정 창 대신 메뉴의 **설정 파일 편집**(메모장)으로 바꾼다. 파일을 저장하면 바로 다시 읽는다. 자동 업데이트는 아직 없다.
+
+### 아직 확인하지 못한 것
+
+- 카카오톡 PC 알림 창 판정 — 카카오톡이 로그아웃된 PC 에서 만들어서 실제 알림 창으로 시험하지 못했다.
+  안 잡히면 메시지를 받은 뒤 로그의 '카카오톡 창' 줄(클래스·크기·위치)을 보고 `LooksLikePopup`(`windows/src/Watchers.cs`)을 맞춘다
+- Slack·Discord 데스크톱 앱과 휴대폰 연결이 보내는 실제 알림 내용 형식 — 같은 방식으로 꾸민 시험 알림으로만 확인했다
+
+### 소스 구성
+
+| 파일 | 내용 |
+|---|---|
+| `windows/src/Program.cs` | 진입점, 점검용 명령(`--demo`·`--sources`…) |
+| `windows/src/App.cs` | 트레이 메뉴·알림 처리 흐름·자동 실행 등록 |
+| `windows/src/Core.cs` | 설정 읽기·로그·앱 정보 |
+| `windows/src/Watchers.cs` | Windows 알림 기록 읽기·카카오톡 알림 창 감시 |
+| `windows/src/Classify.cs` | 태그·DM·활동 분류(맥 판 규칙), 앱 창 찾기·앞으로 가져오기 |
+| `windows/src/Overlay.cs` | 빛줄기·창 테두리·섬광(투명 최상위 창 위 WPF 애니메이션) |
+| `windows/src/Ui.cs` | 도착 카드·버블 |
+| `windows/src/Native.cs` | Win32·DWM·SQLite(`winsqlite3.dll`) 호출 |
+| `windows/build.ps1` · `windows/make-icon.py` | 빌드·설치 · 아이콘(`ChatAlert.ico`) 만들기 |
 
 ### 점검
 
