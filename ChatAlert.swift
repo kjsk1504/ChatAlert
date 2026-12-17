@@ -2612,6 +2612,9 @@ enum Updater {
               /bin/mv "$2" "$3" || /bin/mv "$4/old.app" "$3"
             fi
             /usr/bin/open "$3"
+            # 새 앱이 뜨지 않았으면 한 번 더 연다
+            /bin/sleep 6
+            /usr/bin/pgrep -x ChatAlert >/dev/null || /usr/bin/open "$3"
             /bin/rm -rf "$4"
             """
         let args = ["/bin/sh", "-c", script, "chatalert-update", String(getpid()), newApp.path, dest.path, work.path]
@@ -2977,10 +2980,24 @@ if let i = args.firstIndex(of: "--mail-recent") {
 
 if demoArg == nil {
     // 이미 떠 있으면 하나만 둔다
+    // 업데이트로 다시 켤 때는 방금 끝난 옛 앱이 실행 목록에 잠깐 남아 있어, 새 앱이 스스로 꺼진 적이 있다
+    // (2026-12-17 1.0.9 → 1.1.0). 프로세스가 정말 살아 있는지 보고, 3초까지 끝나기를 기다린다.
     let me = Bundle.main.bundleIdentifier ?? ""
-    let others = NSRunningApplication.runningApplications(withBundleIdentifier: me)
-        .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
-    if !me.isEmpty && !others.isEmpty { exit(0) }
+    func others() -> [NSRunningApplication] {
+        NSRunningApplication.runningApplications(withBundleIdentifier: me).filter {
+            $0.processIdentifier != getpid() && !$0.isTerminated && kill($0.processIdentifier, 0) == 0
+        }
+    }
+    var running = others()
+    let until = Date().addingTimeInterval(3)
+    while !me.isEmpty && !running.isEmpty && Date() < until {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        running = others()
+    }
+    if !me.isEmpty && !running.isEmpty {
+        log("이미 떠 있어 끝냄 (pid \(running.map { $0.processIdentifier }))")
+        exit(0)
+    }
 }
 
 // 처음 켠 맥이면 설정 파일을 만든다 (시험 모드는 설정을 건드리지 않는다)
