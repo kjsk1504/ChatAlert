@@ -116,14 +116,12 @@ enum NoteApp: String, CaseIterable {
         }
     }
 
-    /// 빛줄기가 흐르는 방향 기본값 — Slack 은 왼쪽으로, 카카오톡·Discord 는 오른쪽으로(2026-11-25 사용자 지시).
-    /// 채팅+ 는 왼쪽으로 둬 양쪽에 두 앱씩 나눈다(같은 방향인 Slack 과는 색으로 가른다).
+    /// 빛줄기가 흐르는 방향 기본값 — 메신저는 자동: 앱 창이 있는 자리의 반대편 끝 모니터에서 출발한다(2026-12-17 사용자 지시,
+    /// 그전엔 Slack·채팅+ 왼쪽으로, 카카오톡·Discord 오른쪽으로 고정). 앱은 색으로 가른다.
     /// 메일은 양쪽 끝에서 빛이 와 가운데 모니터에서 만난다(2026-12-16 사용자 지시).
-    /// 앱마다 방향이 달라 빛줄기만 보고도 어느 앱인지 알 수 있다.
     var defaultSweep: SweepDir {
         switch self {
-        case .slack, .chatplus: return .left
-        case .kakao, .discord: return .right
+        case .slack, .chatplus, .kakao, .discord: return .auto
         case .mail: return .both
         }
     }
@@ -157,8 +155,9 @@ enum NoteApp: String, CaseIterable {
 }
 
 /// 빛줄기 방향: 왼쪽으로(오른쪽 끝 모니터에서 출발) · 오른쪽으로(왼쪽 끝에서 출발) · 양쪽(두 끝에서 가운데 모니터로)
+/// · 자동(앱 창이 전체 화면 가운데보다 왼쪽이면 오른쪽 끝에서, 아니면 왼쪽 끝에서 — 늘 반대편 모니터를 가로질러 온다)
 enum SweepDir: String {
-    case left, right, both
+    case left, right, both, auto
 }
 
 // MARK: - 로그
@@ -1236,13 +1235,15 @@ final class Sweep {
         let target: NSScreen = appWin.flatMap { r in sorted.first { $0.frame.contains(NSPoint(x: r.midX, y: r.midY)) } }
             ?? builtinScreen() ?? sorted.first!
         let ti = sorted.firstIndex(of: target) ?? 0
-        // 방향은 앱마다 정해져 있다(Slack 왼쪽, 카카오톡·Discord 오른쪽). 왼쪽으로 가면 오른쪽 끝 모니터에서,
-        // 오른쪽으로 가면 왼쪽 끝 모니터에서 출발해 앱 창까지 온다 (지금 배치: 왼쪽 노트북 · Dell · 오른쪽 MSI)
-        let movingLeft = dir == .left
-        let path = movingLeft ? Array(sorted[ti...]) : Array(sorted[...ti])
-        let startX = movingLeft ? path.map { $0.frame.maxX }.max()! : path.map { $0.frame.minX }.min()!
         // 앱 창 가운데까지 들어가 카드와 만난다 (창이 화면을 꽉 채워도 빛이 보이도록)
         let endX: CGFloat = appWin?.midX ?? target.frame.midX
+        // 왼쪽으로 가면 오른쪽 끝 모니터에서, 오른쪽으로 가면 왼쪽 끝 모니터에서 출발해 앱 창까지 온다
+        // (지금 배치: 왼쪽 노트북 · Dell · 오른쪽 MSI). 자동이면 도착점이 전체 화면 가운데보다 왼쪽일 때 오른쪽 끝에서 온다.
+        let desktopMid = (sorted.map { $0.frame.minX }.min()! + sorted.map { $0.frame.maxX }.max()!) / 2
+        let movingLeft = dir == .auto ? endX < desktopMid : dir == .left
+        let path = movingLeft ? Array(sorted[ti...]) : Array(sorted[...ti])
+        let startX = movingLeft ? path.map { $0.frame.maxX }.max()! : path.map { $0.frame.minX }.min()!
+        log("  빛줄기: \(movingLeft ? "오른쪽 끝 → 왼쪽" : "왼쪽 끝 → 오른쪽")으로 \(target.localizedName) 까지\(dir == .auto ? " (자동)" : "")")
 
         let color = cfg.color(for: app)
         let dur = cfg.sweepSeconds
@@ -2789,12 +2790,13 @@ struct SettingsView: View {
                                         supportsOpacity: false)
                                 .labelsHidden()
                             Picker("", selection: Binding(get: { m.dirs[a] ?? a.defaultSweep }, set: { m.dirs[a] = $0 })) {
+                                Text("자동 — 반대편 모니터부터").tag(SweepDir.auto)
                                 Text("← 왼쪽으로").tag(SweepDir.left)
                                 Text("오른쪽으로 →").tag(SweepDir.right)
                                 Text("양쪽 → 가운데").tag(SweepDir.both)
                             }
                             .labelsHidden()
-                            .frame(width: 150)
+                            .frame(width: 200)
                             Spacer()
                             Toggle("내용 숨김", isOn: Binding(get: { m.hide.contains(a) },
                                                            set: { if $0 { m.hide.insert(a) } else { m.hide.remove(a) } }))
@@ -2803,7 +2805,7 @@ struct SettingsView: View {
                 } header: {
                     Text("앱별 색·빛줄기 방향")
                 } footer: {
-                    note("내용 숨김을 켠 앱은 보낸 사람·본문 없이 '새 메시지가 왔습니다'만 띄웁니다.")
+                    note("자동은 앱 창이 있는 자리의 반대편 끝 모니터에서 빛줄기가 출발합니다(창이 안 보이면 노트북 화면 기준). 내용 숨김을 켠 앱은 보낸 사람·본문 없이 '새 메시지가 왔습니다'만 띄웁니다.")
                 }
 
                 Section("효과") {
