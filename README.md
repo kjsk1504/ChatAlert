@@ -27,7 +27,7 @@ macOS 메뉴 막대 앱(이 저장소 맨 위, `ChatAlert.swift`)과 Windows 작
 
 ![옆으로 두 대 데모](docs/demo-windows.webp)
 
-**옆으로 세 대** (macOS, 왼쪽부터 주 모니터·보조 1·보조 2) — 순서는 옆으로 두 대와 같다.
+**옆으로 세 대** (macOS, 왼쪽부터 주 모니터·보조 1·보조 2) — Slack 태그 → 카카오톡 태그 → 문자 → 메일(양옆 → 가운데) → Discord(네 꼭짓점 → 한 점, 보조 1 에서)
 
 ![옆으로 세 대 데모](docs/demo-macos.webp)
 
