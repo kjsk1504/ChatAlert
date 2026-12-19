@@ -1267,7 +1267,9 @@ final class Sweep {
                 // 모든 창이 같은 전역 출발·도착점과 같은 타이밍을 쓰므로 모니터 사이에서 빛이 이어져 보인다
                 let fromX = startX - s.frame.minX
                 let toX = endX - s.frame.minX
-                let y: CGFloat = (s == target && appWin != nil) ? appWin!.midY - s.frame.minY : s.frame.height / 2
+                // 앱 창이 있으면 모든 모니터에서 그 창과 같은 높이 비율로 그려 빛줄기가 경계에서 어긋나지 않고 한 줄로 이어진다
+                let y: CGFloat = appWin.map { ($0.midY - target.frame.minY) / target.frame.height * s.frame.height }
+                    ?? s.frame.height / 2
                 self.addTrail(to: root, width: s.frame.width, y: y, fromX: fromX, toX: toX, movingLeft: movingLeft,
                               color: color, t0: t0, dur: dur, hold: hold)
                 self.addComet(to: root, y: y, fromX: fromX, toX: toX, movingLeft: movingLeft, color: color, t0: t0, dur: dur)

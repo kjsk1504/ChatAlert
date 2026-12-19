@@ -202,7 +202,9 @@ sealed class Sweep
         var strips = new List<(Monitor m, LayerWindow w, double y)>();
         foreach (var m in path)
         {
-            double y = m == target && appWin != null ? appWin.Value.CenterY : m.Bounds.CenterY;
+            // 앱 창이 있으면 모든 모니터에서 그 창과 같은 높이 비율로 그려 빛줄기가 경계에서 어긋나지 않고 한 줄로 이어진다
+            double y = appWin is { } aw2 ? m.Bounds.Top + (aw2.CenterY - target.Bounds.Top) * m.Bounds.Height / (double)target.Bounds.Height
+                                         : m.Bounds.CenterY;
             var w = new LayerWindow(Band(m, y, 260), clickThrough: true);
             w.ShowAt();
             windows.Add(w);
