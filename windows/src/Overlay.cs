@@ -179,36 +179,48 @@ sealed class Sweep
         var mons = Monitor.All();
         if (mons.Count == 0) return;
         var dir = cfg.SweepDirs.GetValueOrDefault(app, app.DefaultSweep());
-        if (dir == SweepDir.Both) { RunConverge(app, kind, title, subtitle, body, cfg, gen, onConfirm, mons); return; }
+        if (dir == SweepDir.Corners)
+        {
+            RunCorners(app, kind, title, subtitle, body, cfg, gen, onConfirm, mons, cfg.CornerScreens.GetValueOrDefault(app) ?? "auto");
+            return;
+        }
+        if (dir is SweepDir.Both or SweepDir.BothV)
+        {
+            RunConverge(app, kind, title, subtitle, body, cfg, gen, onConfirm, mons, vertical: dir == SweepDir.BothV);
+            return;
+        }
+        // 세로로 갈지: 위로·아래로를 골랐거나, 자동인데 모니터가 위아래로 쌓여 있을 때
+        bool vertical = dir is SweepDir.Up or SweepDir.Down || (dir == SweepDir.Auto && Stacked(mons));
+        var ax = new Axis(vertical);
 
         // 도착점: 보이는 그 앱의 창. 없으면 주 모니터 가운데.
         var appWin = Opener.AppWindowRect(app);
         var target = (appWin is { } aw ? Monitor.At(mons, aw.CenterX, aw.CenterY) : null)
                      ?? mons.FirstOrDefault(m => m.Primary) ?? mons[0];
-        int ti = mons.IndexOf(target);
-        double endX = appWin?.CenterX ?? target.Bounds.CenterX;
-        // 왼쪽으로 가면 오른쪽 끝 모니터에서, 오른쪽으로 가면 왼쪽 끝 모니터에서 출발해 앱 창까지 온다.
-        // 자동이면 도착점이 전체 화면 가운데보다 왼쪽일 때 오른쪽 끝에서 와서, 빛줄기가 늘 반대편 모니터를 가로질러 온다.
-        bool movingLeft = dir == SweepDir.Auto ? endX < (mons[0].Bounds.Left + mons[^1].Bounds.Right) / 2.0
-                                               : dir == SweepDir.Left;
-        var path = movingLeft ? mons.Skip(ti).ToList() : mons.Take(ti + 1).ToList();
-        double startX = movingLeft ? path.Max(m => m.Bounds.Right) : path.Min(m => m.Bounds.Left);
+        double end = ax.Mid(appWin ?? target.Bounds);
+        // 뒤로(왼쪽·위쪽)로 가면 반대편 끝(오른쪽·아래쪽) 모니터에서, 앞으로 가면 그 반대 끝에서 출발해 앱 창까지 온다.
+        // 자동이면 도착점이 전체 화면 가운데보다 앞쪽일 때 뒤쪽 끝에서 와서, 빛줄기가 늘 반대편 모니터를 가로질러 온다.
+        bool backward = dir == SweepDir.Auto ? end < (mons.Min(m => ax.Lo(m.Bounds)) + mons.Max(m => ax.Hi(m.Bounds))) / 2.0
+                                             : dir is SweepDir.Left or SweepDir.Up;
+        double tMid = ax.Mid(target.Bounds);
+        var path = mons.Where(m => m == target || (backward ? ax.Mid(m.Bounds) > tMid : ax.Mid(m.Bounds) < tMid)).ToList();
+        double start = backward ? path.Max(m => ax.Hi(m.Bounds)) : path.Min(m => ax.Lo(m.Bounds));
+        // 앱 창이 있으면 모든 모니터에서 그 창과 같은 비율의 자리로 그려 빛줄기가 경계에서 어긋나지 않고 한 줄로 이어진다
+        double ratio = appWin is { } aw2 ? (ax.CrossMid(aw2) - ax.CrossLo(target.Bounds)) / ax.CrossSize(target.Bounds) : 0.5;
         var color = cfg.ColorFor(app);
         double dur = cfg.SweepSeconds, hold = cfg.HoldSeconds;
-        Log.Write($"  빛줄기: {(movingLeft ? "오른쪽 끝 → 왼쪽" : "왼쪽 끝 → 오른쪽")}으로 {target.Name} 까지"
-                  + (dir == SweepDir.Auto ? " (자동)" : ""));
+        string way = vertical ? (backward ? "아래 끝 → 위" : "위 끝 → 아래") : (backward ? "오른쪽 끝 → 왼쪽" : "왼쪽 끝 → 오른쪽");
+        Log.Write($"  빛줄기: {way}으로 {target.Name} 까지" + (dir == SweepDir.Auto ? " (자동)" : ""));
 
         // 1) 빈 투명 창을 먼저 띄운다(창을 만드는 시간 때문에 애니메이션 시작이 밀리지 않게)
-        var strips = new List<(Monitor m, LayerWindow w, double y)>();
+        var strips = new List<(Monitor m, LayerWindow w, double cross)>();
         foreach (var m in path)
         {
-            // 앱 창이 있으면 모든 모니터에서 그 창과 같은 높이 비율로 그려 빛줄기가 경계에서 어긋나지 않고 한 줄로 이어진다
-            double y = appWin is { } aw2 ? m.Bounds.Top + (aw2.CenterY - target.Bounds.Top) * m.Bounds.Height / (double)target.Bounds.Height
-                                         : m.Bounds.CenterY;
-            var w = new LayerWindow(Band(m, y, 260), clickThrough: true);
+            double cross = ax.CrossLo(m.Bounds) + ratio * ax.CrossSize(m.Bounds);
+            var w = new LayerWindow(Band(m, vertical, cross, 260), clickThrough: true);
             w.ShowAt();
             windows.Add(w);
-            strips.Add((m, w, y));
+            strips.Add((m, w, cross));
         }
         LayerWindow? ringWin = null;
         RECT ringRect = default;
@@ -232,11 +244,7 @@ sealed class Sweep
         {
             if (generation != gen) return;
             double t0 = Anim.Now + 0.05;
-            foreach (var (m, w, y) in strips)
-            {
-                AddTrail(w, w.Y(y), w.X(startX), w.X(endX), movingLeft, color, t0, dur, hold);
-                AddComet(w, w.Y(y), w.X(startX), w.X(endX), movingLeft, color, t0, dur);
-            }
+            foreach (var (m, w, cross) in strips) Beam(w, vertical, cross, start, end, color, t0, dur, hold);
             if (ringWin != null) AddRing(ringWin, ringRect, color, t0 + dur - 0.1, hold);
             var center = appWin is { } r ? (r.CenterX, r.CenterY) : (target.Bounds.CenterX, target.Bounds.CenterY);
             ShowCard(c, center, mons, 0.05 + dur - 0.15, cfg.CardSeconds);
@@ -244,28 +252,55 @@ sealed class Sweep
         });
     }
 
+    /// 빛줄기가 가는 축. 가로면 주축이 x(왼쪽 → 오른쪽), 세로면 y(위 → 아래)이고, 교차축은 그 반대다.
+    readonly struct Axis
+    {
+        readonly bool v;
+        public Axis(bool vertical) => v = vertical;
+        public double Lo(RECT r) => v ? r.Top : r.Left;
+        public double Hi(RECT r) => v ? r.Bottom : r.Right;
+        public double Mid(RECT r) => v ? r.CenterY : r.CenterX;
+        public double CrossLo(RECT r) => v ? r.Left : r.Top;
+        public double CrossSize(RECT r) => v ? r.Width : r.Height;
+        public double CrossMid(RECT r) => v ? r.CenterX : r.CenterY;
+    }
+
+    /// 모니터가 위아래로 쌓인 배치인지: 모니터 크기에 견준 전체 화면의 세로 길이가 가로 길이보다 길면 쌓인 것으로 본다
+    /// (옆으로 두 대 → 가로 2·세로 1, 노트북 위에 큰 모니터 → 가로 1.x·세로 2)
+    static bool Stacked(List<Monitor> mons)
+    {
+        double spanX = (mons.Max(m => m.Bounds.Right) - mons.Min(m => m.Bounds.Left)) / (double)mons.Max(m => m.Bounds.Width);
+        double spanY = (mons.Max(m => m.Bounds.Bottom) - mons.Min(m => m.Bounds.Top)) / (double)mons.Max(m => m.Bounds.Height);
+        return spanY > spanX + 0.05;
+    }
+
     /// 가운데 모니터: 모니터가 홀수 개면 한가운데, 짝수 개면 주 모니터
     static Monitor CenterMonitor(List<Monitor> sorted) =>
         sorted.Count % 2 == 1 ? sorted[sorted.Count / 2] : sorted.FirstOrDefault(m => m.Primary) ?? sorted[0];
 
-    /// 양쪽 빛줄기(메일): 왼쪽 끝과 오른쪽 끝 모니터에서 동시에 빛이 출발해 가운데 모니터 한가운데서 만나고,
-    /// 만난 자리에서 빛이 퍼지며 카드가 뜬다.
+    /// 양쪽 빛줄기(메일 기본): 양 끝 모니터(가로면 왼쪽·오른쪽 끝, 세로면 위·아래 끝)에서 동시에 빛이 출발해
+    /// 가운데 모니터 한가운데서 만나고, 만난 자리에서 빛이 퍼지며 카드가 뜬다. 모니터가 한 대면 그 화면의 양 끝에서 온다.
     void RunConverge(NoteApp app, Kind kind, string title, string subtitle, string body, Config cfg, int gen,
-                     Action onConfirm, List<Monitor> sorted)
+                     Action onConfirm, List<Monitor> mons, bool vertical)
     {
-        var center = CenterMonitor(sorted);
+        var ax = new Axis(vertical);
+        var center = CenterMonitor(mons.OrderBy(m => ax.Mid(m.Bounds)).ToList());
+        double cMid = ax.Mid(center.Bounds);
+        // 가운데 모니터와 그 축 위로 앞·뒤에 놓인 모니터만 쓴다(위아래로 모일 때 옆에 나란히 놓인 모니터는 빠진다)
+        var sorted = mons.Where(m => m == center || Math.Abs(ax.Mid(m.Bounds) - cMid) > 1).OrderBy(m => ax.Mid(m.Bounds)).ToList();
         int ci = sorted.IndexOf(center);
-        double leftStart = sorted[0].Bounds.Left, rightStart = sorted[^1].Bounds.Right;
-        double endX = center.Bounds.CenterX;
+        double lowStart = sorted.Min(m => ax.Lo(m.Bounds)), highStart = sorted.Max(m => ax.Hi(m.Bounds));
+        double end = ax.Mid(center.Bounds);
         var color = cfg.ColorFor(app);
         double dur = cfg.SweepSeconds, hold = cfg.HoldSeconds;
+        Log.Write($"  빛줄기: {(vertical ? "위아래" : "양옆")}에서 {center.Name} 가운데로");
 
         var strips = new List<(int i, Monitor m, LayerWindow w)>();
         for (int i = 0; i < sorted.Count; i++)
         {
             var m = sorted[i];
-            // 가운데 모니터는 퍼지는 고리(지름 약 660)가 들어가게 높게 띄운다
-            var w = new LayerWindow(Band(m, m.Bounds.CenterY, m == center ? 820 : 260), clickThrough: true);
+            // 가운데 모니터는 퍼지는 고리(지름 약 660)가 들어가게 넓게 띄운다
+            var w = new LayerWindow(Band(m, vertical, ax.CrossMid(m.Bounds), m == center ? 820 : 260), clickThrough: true);
             w.ShowAt();
             windows.Add(w);
             strips.Add((i, m, w));
@@ -277,22 +312,99 @@ sealed class Sweep
             double t0 = Anim.Now + 0.05;
             foreach (var (i, m, w) in strips)
             {
-                double y = w.Y(m.Bounds.CenterY), toX = w.X(endX);
-                if (i <= ci)
-                {
-                    AddTrail(w, y, w.X(leftStart), toX, false, color, t0, dur, hold);
-                    AddComet(w, y, w.X(leftStart), toX, false, color, t0, dur);
-                }
-                if (i >= ci)
-                {
-                    AddTrail(w, y, w.X(rightStart), toX, true, color, t0, dur, hold);
-                    AddComet(w, y, w.X(rightStart), toX, true, color, t0, dur);
-                }
-                if (m == center) AddBurst(w, toX, y, color, t0 + dur - 0.12);
+                double cross = ax.CrossMid(m.Bounds);
+                if (i <= ci) Beam(w, vertical, cross, lowStart, end, color, t0, dur, hold);
+                if (i >= ci) Beam(w, vertical, cross, highStart, end, color, t0, dur, hold);
+                if (m == center)
+                    AddBurst(w, w.X(vertical ? cross : end), w.Y(vertical ? end : cross), color, t0 + dur - 0.12);
             }
             ShowCard(c, (center.Bounds.CenterX, center.Bounds.CenterY), sorted, 0.05 + dur - 0.15, cfg.CardSeconds);
             Anim.After(0.05 + dur + hold + 0.9, () => { if (generation == gen) TearDown(); });
         });
+    }
+
+    /// 네 꼭짓점: 고른 모니터 한 대의 네 모서리에서 빛이 동시에 출발해 한 점으로 모이고, 그 자리에서 빛이 퍼지며 카드가 뜬다.
+    /// 그 모니터에 앱 창이 보이면 창 가운데로 모이고 창 테두리를 두른다. 아니면 화면 가운데로 모인다.
+    void RunCorners(NoteApp app, Kind kind, string title, string subtitle, string body, Config cfg, int gen,
+                    Action onConfirm, List<Monitor> mons, string screen)
+    {
+        var appWin = Opener.AppWindowRect(app);
+        var appMon = appWin is { } aw ? Monitor.At(mons, aw.CenterX, aw.CenterY) : null;
+        var primary = mons.FirstOrDefault(m => m.Primary) ?? mons[0];
+        var mon = screen switch
+        {
+            "auto" => appMon ?? primary,
+            "primary" => primary,
+            _ => mons.FirstOrDefault(m => string.Equals(m.Name, screen, StringComparison.OrdinalIgnoreCase)) ?? appMon ?? primary,
+        };
+        bool onApp = appWin != null && appMon == mon;
+        double px = onApp ? appWin!.Value.CenterX : mon.Bounds.CenterX, py = onApp ? appWin!.Value.CenterY : mon.Bounds.CenterY;
+        var color = cfg.ColorFor(app);
+        double dur = cfg.SweepSeconds, hold = cfg.HoldSeconds;
+        Log.Write($"  빛줄기: {mon.Name} 의 네 꼭짓점에서 {(onApp ? "앱 창" : "화면 가운데")}로");
+
+        // 대각선은 화면 전체를 지나므로 그 모니터 전체를 덮는 창 하나에 그린다
+        var w = new LayerWindow(mon.Bounds, clickThrough: true);
+        w.ShowAt();
+        windows.Add(w);
+        RECT ringRect = default;
+        if (onApp)
+            ringRect = Intersect(Inset(appWin!.Value, -(int)(5 * mon.Scale)), Inset(mon.Bounds, (int)(8 * mon.Scale)));
+        var c = PrepareCard(app, kind, title, subtitle, body, color, onConfirm);
+        Anim.After(0.12, () =>
+        {
+            if (generation != gen) return;
+            double t0 = Anim.Now + 0.05;
+            double tx = w.X(px), ty = w.Y(py), W = w.Root.Width, H = w.Root.Height;
+            foreach (var (sx, sy) in new[] { (0.0, 0.0), (W, 0.0), (0.0, H), (W, H) })
+            {
+                // 꼭짓점에서 모이는 점 쪽으로 돌린 틀 안에 가로 빛줄기를 그린다. 거리가 달라도 같은 시간에 도착한다
+                double len = Math.Sqrt((tx - sx) * (tx - sx) + (ty - sy) * (ty - sy));
+                var f = Frame(w, sx, sy, Math.Atan2(ty - sy, tx - sx) * 180 / Math.PI);
+                AddTrail(w, 0, 0, len, false, color, t0, dur, hold, f, len);
+                AddComet(w, 0, 0, len, false, color, t0, dur, f);
+            }
+            AddBurst(w, tx, ty, color, t0 + dur - 0.12);
+            if (ringRect.Width > 0 && ringRect.Height > 0) AddRing(w, ringRect, color, t0 + dur - 0.1, hold);
+            ShowCard(c, (px, py), mons, 0.05 + dur - 0.15, cfg.CardSeconds);
+            Anim.After(0.05 + dur + hold + 0.9, () => { if (generation == gen) TearDown(); });
+        });
+    }
+
+    /// 창 w 에 빛줄기 하나(자취 + 머리)를 그린다. from·to 는 주축의 전역 픽셀 좌표, cross 는 교차축 좌표.
+    /// 세로는 가로 빛줄기를 90° 돌린 틀 안에 그린다 — 틀의 (u, v) 가 창의 (x0 − v, u) 로 가서 u 가 창의 y 가 된다.
+    static void Beam(LayerWindow w, bool vertical, double cross, double from, double to, Color color, double t0, double dur, double hold)
+    {
+        if (!vertical)
+        {
+            double y = w.Y(cross), fx = w.X(from), tx = w.X(to);
+            AddTrail(w, y, fx, tx, tx < fx, color, t0, dur, hold);
+            AddComet(w, y, fx, tx, tx < fx, color, t0, dur);
+            return;
+        }
+        double fy = w.Y(from), ty = w.Y(to);
+        var f = Frame(w, w.X(cross), 0, 90);
+        AddTrail(w, 0, fy, ty, ty < fy, color, t0, dur, hold, f, w.Root.Height);
+        AddComet(w, 0, fy, ty, ty < fy, color, t0, dur, f);
+    }
+
+    /// (x, y) 에 놓고 angle 도만큼 돌린 빈 틀. 안에 그린 가로 빛줄기가 그 방향으로 간다.
+    static Canvas Frame(LayerWindow w, double x, double y, double angle)
+    {
+        var f = new Canvas { IsHitTestVisible = false, RenderTransform = new RotateTransform(angle) };
+        Canvas.SetLeft(f, x);
+        Canvas.SetTop(f, y);
+        w.Root.Children.Add(f);
+        return f;
+    }
+
+    /// 빛줄기가 지나가는 띠(픽셀). 가로면 높이 h(WPF 단위)의 가로 띠, 세로면 폭 h 의 세로 띠.
+    static RECT Band(Monitor m, bool vertical, double cross, double h)
+    {
+        if (!vertical) return Band(m, cross, h);
+        int half = (int)(h * m.Scale / 2);
+        int left = Math.Max(m.Bounds.Left, (int)cross - half), right = Math.Min(m.Bounds.Right, (int)cross + half);
+        return new RECT { Left = left, Right = right, Top = m.Bounds.Top, Bottom = m.Bounds.Bottom };
     }
 
     /// 모니터 m 에서 세로 위치 y 를 가운데로 하는 높이 h(WPF 단위)의 띠 (픽셀)
@@ -325,7 +437,8 @@ sealed class Sweep
     }
 
     /// 빛의 머리: 밝은 점 + 색 꼬리. 강조색이 흰색처럼 밝으면 어두운 테두리를 둘러 밝은 배경에서도 보이게 한다.
-    static void AddComet(LayerWindow w, double y, double fromX, double toX, bool movingLeft, Color color, double t0, double dur)
+    static void AddComet(LayerWindow w, double y, double fromX, double toX, bool movingLeft, Color color, double t0, double dur,
+                         Canvas? into = null)
     {
         const double tailW = 620, h = 12, d = 30;
         var outline = color.Outline();
@@ -362,7 +475,7 @@ sealed class Sweep
         Canvas.SetLeft(head, movingLeft ? -d / 2 : tailW - d / 2);
         Canvas.SetTop(head, 20 - d / 2);
         box.Children.Add(head);
-        w.Root.Children.Add(box);
+        (into ?? w.Root).Children.Add(box);
         Canvas.SetTop(box, y - 20);
 
         double total = dur + 0.5;
@@ -381,9 +494,10 @@ sealed class Sweep
 
     /// 머리가 지나간 자리에 남는 가는 선과 넓은 은은한 띠
     static void AddTrail(LayerWindow w, double y, double fromX, double toX, bool movingLeft, Color color,
-                         double t0, double dur, double hold)
+                         double t0, double dur, double hold, Canvas? into = null, double? length = null)
     {
-        double width = w.Root.Width;
+        // 돌린 틀(into)에 그릴 때는 그 틀의 길이(length)까지만 보인다
+        double width = length ?? w.Root.Width;
         var outline = color.Outline();
         var parts = new List<FrameworkElement>();
         const double glowH = 110;
@@ -404,7 +518,7 @@ sealed class Sweep
         var line = new Rectangle { Height = 4, Fill = Glow.Brush(color.WithAlpha(0.75)), Effect = Glow.Of(outline ?? color, 10) };
         Canvas.SetTop(line, y - 2);
         parts.Add(line);
-        foreach (var p in parts) { p.Width = 0; p.IsHitTestVisible = false; w.Root.Children.Insert(0, p); }
+        foreach (var p in parts) { p.Width = 0; p.IsHitTestVisible = false; (into ?? w.Root).Children.Insert(0, p); }
 
         double fadeAt = t0 + dur + hold * 0.45;
         Anim.Add(t =>

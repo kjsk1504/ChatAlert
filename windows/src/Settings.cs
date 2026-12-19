@@ -74,6 +74,7 @@ sealed class SettingsWindow : Window
     readonly Dictionary<NoteApp, Color> colors = new();
     readonly Dictionary<NoteApp, (Rectangle swatch, TextBlock hex)> colorViews = new();
     readonly Dictionary<NoteApp, ComboBox> dirs = new();
+    readonly Dictionary<NoteApp, ComboBox> screens = new();   // 네 꼭짓점 방식에서 쓸 모니터(그 방식을 고를 때만 보인다)
     readonly Dictionary<NoteApp, CheckBox> hide = new();
     // 효과
     readonly NumberBox sweepSeconds = new(0.3, 5, 0.1), holdSeconds = new(0.5, 10, 0.1), cardSeconds = new(3, 120, 1),
@@ -93,14 +94,18 @@ sealed class SettingsWindow : Window
         (SweepDir.Auto, "auto", "자동 — 반대편 모니터부터"),
         (SweepDir.Left, "left", "← 왼쪽으로"),
         (SweepDir.Right, "right", "오른쪽으로 →"),
-        (SweepDir.Both, "both", "양쪽 → 가운데"),
+        (SweepDir.Up, "up", "↑ 위로"),
+        (SweepDir.Down, "down", "↓ 아래로"),
+        (SweepDir.Both, "both", "양옆 → 가운데"),
+        (SweepDir.BothV, "updown", "위아래 → 가운데"),
+        (SweepDir.Corners, "corners", "네 꼭짓점 → 한 점"),
     };
 
     SettingsWindow(Action onSaved)
     {
         this.onSaved = onSaved;
         Title = "ChatAlert 설정";
-        Width = 640;
+        Width = 720;
         Height = 780;
         MinWidth = 560;
         MinHeight = 480;
@@ -181,8 +186,19 @@ sealed class SettingsWindow : Window
             var combo = new ComboBox { Margin = new Thickness(8, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
             foreach (var d in dirChoices) combo.Items.Add(new ComboBoxItem { Content = d.label, Tag = d.dir });
             dirs[a] = combo;
-            Grid.SetColumn(combo, 2);
-            g.Children.Add(combo);
+            // 네 꼭짓점을 고르면 옆에 어느 모니터에서 할지 고르는 칸이 나온다
+            var screen = new ComboBox { Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center, MinWidth = 150, Visibility = Visibility.Collapsed, ToolTip = "네 꼭짓점 빛이 모일 모니터" };
+            screens[a] = screen;
+            combo.SelectionChanged += (_, _) =>
+                screen.Visibility = combo.SelectedIndex >= 0 && dirChoices[combo.SelectedIndex].dir == SweepDir.Corners ? Visibility.Visible : Visibility.Collapsed;
+            var dirCell = new Grid();
+            dirCell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            dirCell.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            dirCell.Children.Add(combo);
+            Grid.SetColumn(screen, 1);
+            dirCell.Children.Add(screen);
+            Grid.SetColumn(dirCell, 2);
+            g.Children.Add(dirCell);
 
             var h = new CheckBox { Content = "내용 숨김", VerticalAlignment = VerticalAlignment.Center };
             hide[a] = h;
@@ -192,6 +208,8 @@ sealed class SettingsWindow : Window
         }
         Section("앱별 색·빛줄기 방향",
             "자동은 앱 창이 있는 자리의 반대편 끝 모니터에서 빛줄기가 출발합니다(창이 안 보이면 주 모니터 기준). " +
+            "모니터를 위아래로 쌓아 두었으면 자동은 세로로 지나갑니다. " +
+            "네 꼭짓점은 고른 모니터의 네 모서리에서 빛이 나와 앱 창(없으면 화면 가운데)으로 모입니다. " +
             "내용 숨김을 켠 앱은 보낸 사람·본문 없이 '새 메시지가 왔습니다'만 띄웁니다.",
             appRows.ToArray());
 
@@ -215,7 +233,7 @@ sealed class SettingsWindow : Window
         mailOpenWith.Items.Add(new ComboBoxItem { Content = "기본 브라우저의 Gmail", Tag = "gmail" });
         mailOpenWith.MinWidth = 220;
         Section("메일",
-            "새 메일(Outlook·Windows 메일·Chrome 의 Gmail 알림)은 양쪽 끝 모니터에서 빛이 와 가운데에서 만납니다.",
+            "새 메일(Outlook·Windows 메일·Chrome 의 Gmail 알림)은 기본으로 양옆 끝 모니터에서 빛이 와 가운데에서 만납니다(방향은 위 '앱별 색·빛줄기 방향'의 Mail 에서 바꿉니다).",
             Check(mailEnabled, "새 메일 알림"),
             Row("[확인] 으로 열 곳", mailOpenWith, stretch: false));
 
@@ -318,6 +336,7 @@ sealed class SettingsWindow : Window
             SetColor(a, c.ColorFor(a));
             var d = c.SweepDirs.GetValueOrDefault(a, a.DefaultSweep());
             dirs[a].SelectedIndex = Array.FindIndex(dirChoices, x => x.dir == d);
+            FillScreens(screens[a], c.CornerScreens.GetValueOrDefault(a) ?? "auto");
             hide[a].IsChecked = c.HideContentApps.Contains(a);
         }
         sweepSeconds.Value = c.SweepSeconds;
@@ -336,6 +355,37 @@ sealed class SettingsWindow : Window
         pollInterval.Value = c.PollInterval;
         logBodyChars.Value = c.LogBodyChars;
         message.Text = "";
+    }
+
+    /// 모니터 고르기 칸: 앱 창이 있는 모니터 · 주 모니터 · 지금 연결된 모니터들(주 모니터에서 본 자리로 이름 붙임)
+    static void FillScreens(ComboBox box, string selected)
+    {
+        box.Items.Clear();
+        box.Items.Add(new ComboBoxItem { Content = "앱 창이 있는 모니터", Tag = "auto" });
+        box.Items.Add(new ComboBoxItem { Content = "주 모니터", Tag = "primary" });
+        var mons = Monitor.All();
+        var primary = mons.FirstOrDefault(m => m.Primary) ?? mons.FirstOrDefault();
+        var used = new Dictionary<string, int>();
+        foreach (var m in mons)
+        {
+            string where = "주";
+            if (!m.Primary && primary != null)
+            {
+                double dx = m.Bounds.CenterX - primary.Bounds.CenterX, dy = m.Bounds.CenterY - primary.Bounds.CenterY;
+                where = Math.Abs(dx) >= Math.Abs(dy) ? (dx < 0 ? "왼쪽" : "오른쪽") : (dy < 0 ? "위" : "아래");
+            }
+            used[where] = used.GetValueOrDefault(where) + 1;
+            string label = $"{where} 모니터{(used[where] > 1 ? " " + used[where] : "")} ({m.Bounds.Width}×{m.Bounds.Height})";
+            box.Items.Add(new ComboBoxItem { Content = label, Tag = m.Name });
+        }
+        int i = box.Items.Cast<ComboBoxItem>().ToList().FindIndex(x => string.Equals((string)x.Tag, selected, StringComparison.OrdinalIgnoreCase));
+        if (i < 0)
+        {
+            // 지금은 연결되지 않은 모니터 — 고른 값을 지우지 않고 남겨 둔다(그동안은 앱 창이 있는 모니터로 한다)
+            box.Items.Add(new ComboBoxItem { Content = "연결 안 된 모니터", Tag = selected });
+            i = box.Items.Count - 1;
+        }
+        box.SelectedIndex = i;
     }
 
     void SetColor(NoteApp a, Color c)
@@ -390,13 +440,16 @@ sealed class SettingsWindow : Window
             j["myEmails"] = List(emails.Text);
             var col = new JsonObject();
             var dir = new JsonObject();
+            var scr = new JsonObject();
             foreach (var a in NoteAppInfo.All)
             {
                 col[a.Key()] = Hex(colors[a]);
                 dir[a.Key()] = dirChoices[Math.Max(0, dirs[a].SelectedIndex)].key;
+                scr[a.Key()] = (screens[a].SelectedItem as ComboBoxItem)?.Tag as string ?? "auto";
             }
             j["appColors"] = col;
             j["sweepDirections"] = dir;
+            j["cornerScreens"] = scr;
             j["hideContent"] = new JsonArray(NoteAppInfo.All.Where(a => hide[a].IsChecked == true).Select(a => (JsonNode)JsonValue.Create(a.Key())!).ToArray());
             j["sweepSeconds"] = sweepSeconds.Value;
             j["holdSeconds"] = holdSeconds.Value;

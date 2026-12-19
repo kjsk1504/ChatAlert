@@ -22,6 +22,13 @@
     "chatplus": "auto",
     "mail": "both"
   },
+  "cornerScreens": {
+    "slack": "auto",
+    "kakao": "auto",
+    "discord": "auto",
+    "chatplus": "auto",
+    "mail": "auto"
+  },
   "bubbleSeconds": 7,
   "bubbleMax": 4,
   "bubbleOnMainScreen": true,

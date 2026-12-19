@@ -156,8 +156,10 @@ enum NoteApp: String, CaseIterable {
 
 /// 빛줄기 방향: 왼쪽으로(오른쪽 끝 모니터에서 출발) · 오른쪽으로(왼쪽 끝에서 출발) · 양쪽(두 끝에서 가운데 모니터로)
 /// · 자동(앱 창이 전체 화면 가운데보다 왼쪽이면 오른쪽 끝에서, 아니면 왼쪽 끝에서 — 늘 반대편 모니터를 가로질러 온다)
+/// · 위로·아래로(모니터를 위아래로 쌓아 둔 배치용) · 위아래(두 끝에서 가운데로) · 네 꼭짓점(고른 모니터의 네 모서리에서 한 점으로)
+/// 자동은 모니터가 위아래로 쌓여 있으면 세로로 간다.
 enum SweepDir: String {
-    case left, right, both, auto
+    case left, right, both, auto, up, down, updown, corners
 }
 
 // MARK: - 로그
@@ -193,6 +195,8 @@ struct Config {
     var appColors: [NoteApp: String] = Dictionary(uniqueKeysWithValues: NoteApp.allCases.map { ($0, $0.defaultColor) })
     // 앱별 빛줄기 방향(left·right·both)
     var sweepDir: [NoteApp: SweepDir] = Dictionary(uniqueKeysWithValues: NoteApp.allCases.map { ($0, $0.defaultSweep) })
+    // 네 꼭짓점 방식에서 쓸 모니터: "auto"(앱 창이 있는 모니터)·"primary"(메뉴 막대가 있는 모니터)·모니터 이름
+    var cornerScreens: [NoteApp: String] = Dictionary(uniqueKeysWithValues: NoteApp.allCases.map { ($0, "auto") })
     // 메일 감시(2026-12-16)
     var mailEnabled = true
     var mailPollInterval = 2.0            // 메일 색인을 읽는 주기(초)
@@ -249,6 +253,13 @@ struct Config {
                 guard let app = NoteApp(rawValue: k.lowercased()),
                       let d = SweepDir(rawValue: (x as? String)?.lowercased() ?? "") else { continue }
                 c.sweepDir[app] = d
+            }
+        }
+        // "cornerScreens": {"slack": "auto" | "primary" | "DELL U2720Q"} — 네 꼭짓점 방식의 모니터
+        if let v = j["cornerScreens"] as? [String: Any] {
+            for (k, x) in v {
+                guard let app = NoteApp(rawValue: k.lowercased()), let name = x as? String, !name.isEmpty else { continue }
+                c.cornerScreens[app] = name
             }
         }
         if let v = j["mailEnabled"] as? Bool { c.mailEnabled = v }
@@ -1223,27 +1234,38 @@ final class Sweep {
         let screens = NSScreen.screens
         guard !screens.isEmpty else { return }
         let dir = cfg.sweepDir[app] ?? app.defaultSweep
-        if dir == .both {
-            runConverge(app: app, kind: kind, title: title, subtitle: subtitle, body: body, cfg: cfg,
-                        gen: gen, onConfirm: onConfirm)
+        if dir == .corners {
+            runCorners(app: app, kind: kind, title: title, subtitle: subtitle, body: body, cfg: cfg,
+                       gen: gen, onConfirm: onConfirm, screenKey: cfg.cornerScreens[app] ?? "auto")
             return
         }
+        if dir == .both || dir == .updown {
+            runConverge(app: app, kind: kind, title: title, subtitle: subtitle, body: body, cfg: cfg,
+                        gen: gen, onConfirm: onConfirm, vertical: dir == .updown)
+            return
+        }
+        // 세로로 갈지: 위로·아래로를 골랐거나, 자동인데 모니터가 위아래로 쌓여 있을 때
+        let vertical = dir == .up || dir == .down || (dir == .auto && Sweep.stacked(screens))
+        let ax = Axis(vertical: vertical)
 
         // 도착점: 보이는 그 앱의 창. 없으면 노트북 화면 가운데.
         let appWin = appWindowRect(app)
         let sorted = screens.sorted { $0.frame.minX < $1.frame.minX }
         let target: NSScreen = appWin.flatMap { r in sorted.first { $0.frame.contains(NSPoint(x: r.midX, y: r.midY)) } }
             ?? builtinScreen() ?? sorted.first!
-        let ti = sorted.firstIndex(of: target) ?? 0
         // 앱 창 가운데까지 들어가 카드와 만난다 (창이 화면을 꽉 채워도 빛이 보이도록)
-        let endX: CGFloat = appWin?.midX ?? target.frame.midX
-        // 왼쪽으로 가면 오른쪽 끝 모니터에서, 오른쪽으로 가면 왼쪽 끝 모니터에서 출발해 앱 창까지 온다
-        // (지금 배치: 왼쪽 노트북 · Dell · 오른쪽 MSI). 자동이면 도착점이 전체 화면 가운데보다 왼쪽일 때 오른쪽 끝에서 온다.
-        let desktopMid = (sorted.map { $0.frame.minX }.min()! + sorted.map { $0.frame.maxX }.max()!) / 2
-        let movingLeft = dir == .auto ? endX < desktopMid : dir == .left
-        let path = movingLeft ? Array(sorted[ti...]) : Array(sorted[...ti])
-        let startX = movingLeft ? path.map { $0.frame.maxX }.max()! : path.map { $0.frame.minX }.min()!
-        log("  빛줄기: \(movingLeft ? "오른쪽 끝 → 왼쪽" : "왼쪽 끝 → 오른쪽")으로 \(target.localizedName) 까지\(dir == .auto ? " (자동)" : "")")
+        let end: CGFloat = appWin.map { ax.mid($0) } ?? ax.mid(target.frame)
+        // 높은 쪽 끝(오른쪽·위쪽)에서 출발할지. 왼쪽으로·아래로면 높은 쪽 끝 모니터에서, 오른쪽으로·위로면 낮은 쪽 끝에서 출발해 앱 창까지 온다.
+        // 자동이면 도착점이 전체 화면 가운데보다 낮은 쪽일 때 높은 쪽 끝에서 와서, 빛줄기가 늘 반대편 모니터를 가로질러 온다.
+        let deskMid = (screens.map { ax.lo($0.frame) }.min()! + screens.map { ax.hi($0.frame) }.max()!) / 2
+        let fromHigh = dir == .auto ? end < deskMid : (dir == .left || dir == .down)
+        let tMid = ax.mid(target.frame)
+        let path = sorted.filter { $0 == target || (fromHigh ? ax.mid($0.frame) > tMid : ax.mid($0.frame) < tMid) }
+        let start = fromHigh ? path.map { ax.hi($0.frame) }.max()! : path.map { ax.lo($0.frame) }.min()!
+        // 앱 창이 있으면 모든 모니터에서 그 창과 같은 비율의 자리로 그려 빛줄기가 경계에서 어긋나지 않고 한 줄로 이어진다
+        let ratio: CGFloat = appWin.map { (ax.crossMid($0) - ax.crossLo(target.frame)) / ax.crossSize(target.frame) } ?? 0.5
+        let way = vertical ? (fromHigh ? "위 끝 → 아래" : "아래 끝 → 위") : (fromHigh ? "오른쪽 끝 → 왼쪽" : "왼쪽 끝 → 오른쪽")
+        log("  빛줄기: \(way)으로 \(target.localizedName) 까지\(dir == .auto ? " (자동)" : "")")
 
         let color = cfg.color(for: app)
         let dur = cfg.sweepSeconds
@@ -1265,14 +1287,9 @@ final class Sweep {
             for (s, w) in pairs {
                 let root = w.contentView!.layer!
                 // 모든 창이 같은 전역 출발·도착점과 같은 타이밍을 쓰므로 모니터 사이에서 빛이 이어져 보인다
-                let fromX = startX - s.frame.minX
-                let toX = endX - s.frame.minX
-                // 앱 창이 있으면 모든 모니터에서 그 창과 같은 높이 비율로 그려 빛줄기가 경계에서 어긋나지 않고 한 줄로 이어진다
-                let y: CGFloat = appWin.map { ($0.midY - target.frame.minY) / target.frame.height * s.frame.height }
-                    ?? s.frame.height / 2
-                self.addTrail(to: root, width: s.frame.width, y: y, fromX: fromX, toX: toX, movingLeft: movingLeft,
-                              color: color, t0: t0, dur: dur, hold: hold)
-                self.addComet(to: root, y: y, fromX: fromX, toX: toX, movingLeft: movingLeft, color: color, t0: t0, dur: dur)
+                let cross = ax.crossLo(s.frame) + ratio * ax.crossSize(s.frame)
+                self.beam(root, s, vertical: vertical, cross: cross, from: start, to: end,
+                          color: color, t0: t0, dur: dur, hold: hold)
                 if s == target {
                     let local = appWin.map { NSRect(x: $0.minX - s.frame.minX, y: $0.minY - s.frame.minY,
                                                     width: $0.width, height: $0.height) }
@@ -1295,6 +1312,26 @@ final class Sweep {
         }
     }
 
+    /// 빛줄기가 가는 축. 가로면 주축이 x, 세로면 y(맥은 위쪽이 +)이고, 교차축은 그 반대다.
+    struct Axis {
+        let vertical: Bool
+        func lo(_ r: NSRect) -> CGFloat { vertical ? r.minY : r.minX }
+        func hi(_ r: NSRect) -> CGFloat { vertical ? r.maxY : r.maxX }
+        func mid(_ r: NSRect) -> CGFloat { vertical ? r.midY : r.midX }
+        func crossLo(_ r: NSRect) -> CGFloat { vertical ? r.minX : r.minY }
+        func crossSize(_ r: NSRect) -> CGFloat { vertical ? r.width : r.height }
+        func crossMid(_ r: NSRect) -> CGFloat { vertical ? r.midX : r.midY }
+    }
+
+    /// 모니터가 위아래로 쌓인 배치인지: 모니터 크기에 견준 전체 화면의 세로 길이가 가로 길이보다 길면 쌓인 것으로 본다
+    /// (옆으로 세 대 → 가로 3·세로 1, 노트북 위에 큰 모니터 → 가로 1.x·세로 2)
+    static func stacked(_ screens: [NSScreen]) -> Bool {
+        let f = screens.map(\.frame)
+        let spanX = (f.map(\.maxX).max()! - f.map(\.minX).min()!) / f.map(\.width).max()!
+        let spanY = (f.map(\.maxY).max()! - f.map(\.minY).min()!) / f.map(\.height).max()!
+        return spanY > spanX + 0.05
+    }
+
     /// 가운데 모니터: 모니터가 홀수 개면 한가운데, 짝수 개면 주 모니터(메뉴 막대가 있는 곳)
     /// (지금 배치: 왼쪽 노트북 · 가운데 Dell · 오른쪽 MSI → Dell)
     static func centerScreen(_ sorted: [NSScreen]) -> NSScreen {
@@ -1302,19 +1339,25 @@ final class Sweep {
         return NSScreen.screens.first ?? sorted[0]
     }
 
-    /// 양쪽 빛줄기(메일): 왼쪽 끝 모니터와 오른쪽 끝 모니터에서 동시에 빛이 출발해 가운데 모니터 한가운데서 만나고,
-    /// 만난 자리에서 빛이 퍼지며 카드가 뜬다(2026-12-16 사용자 지시). 도착할 앱 창이 없으므로 창 테두리는 없다.
+    /// 양쪽 빛줄기(메일 기본): 양 끝 모니터(가로면 왼쪽·오른쪽 끝, 세로면 아래·위 끝)에서 동시에 빛이 출발해
+    /// 가운데 모니터 한가운데서 만나고, 만난 자리에서 빛이 퍼지며 카드가 뜬다(2026-12-16 사용자 지시).
+    /// 모니터가 한 대면 그 화면의 양 끝에서 온다. 도착할 앱 창이 없으므로 창 테두리는 없다.
     private func runConverge(app: NoteApp, kind: Kind, title: String, subtitle: String, body: String, cfg: Config,
-                             gen: Int, onConfirm: @escaping () -> Void) {
-        let sorted = NSScreen.screens.sorted { $0.frame.minX < $1.frame.minX }
-        let center = Sweep.centerScreen(sorted)
+                             gen: Int, onConfirm: @escaping () -> Void, vertical: Bool) {
+        let ax = Axis(vertical: vertical)
+        let center = Sweep.centerScreen(NSScreen.screens.sorted { ax.mid($0.frame) < ax.mid($1.frame) })
+        let cMid = ax.mid(center.frame)
+        // 가운데 모니터와 그 축 위로 앞·뒤에 놓인 모니터만 쓴다(위아래로 모일 때 옆에 나란히 놓인 모니터는 빠진다)
+        let sorted = NSScreen.screens.filter { $0 == center || abs(ax.mid($0.frame) - cMid) > 1 }
+            .sorted { ax.mid($0.frame) < ax.mid($1.frame) }
         let ci = sorted.firstIndex(of: center) ?? 0
-        let leftStart = sorted.first!.frame.minX
-        let rightStart = sorted.last!.frame.maxX
-        let endX = center.frame.midX
+        let lowStart = sorted.map { ax.lo($0.frame) }.min()!
+        let highStart = sorted.map { ax.hi($0.frame) }.max()!
+        let end = cMid
         let color = cfg.color(for: app)
         let dur = cfg.sweepSeconds
         let hold = cfg.holdSeconds
+        log("  빛줄기: \(vertical ? "위아래" : "양옆")에서 \(center.localizedName) 가운데로")
 
         let pairs = sorted.map { s -> (NSScreen, NSWindow) in
             let w = makeOverlay(s)
@@ -1328,24 +1371,19 @@ final class Sweep {
             let t0 = CACurrentMediaTime() + 0.05
             for (i, (s, w)) in pairs.enumerated() {
                 let root = w.contentView!.layer!
-                let y = s.frame.height / 2
-                let toX = endX - s.frame.minX
-                // 왼쪽 빛(오른쪽으로 감): 왼쪽 끝 ~ 가운데 모니터
+                let cross = ax.crossMid(s.frame)
+                // 낮은 쪽 끝 ~ 가운데 모니터, 가운데 모니터 ~ 높은 쪽 끝
                 if i <= ci {
-                    let fromX = leftStart - s.frame.minX
-                    self.addTrail(to: root, width: s.frame.width, y: y, fromX: fromX, toX: toX, movingLeft: false,
-                                  color: color, t0: t0, dur: dur, hold: hold)
-                    self.addComet(to: root, y: y, fromX: fromX, toX: toX, movingLeft: false, color: color, t0: t0, dur: dur)
+                    self.beam(root, s, vertical: vertical, cross: cross, from: lowStart, to: end,
+                              color: color, t0: t0, dur: dur, hold: hold)
                 }
-                // 오른쪽 빛(왼쪽으로 감): 가운데 모니터 ~ 오른쪽 끝
                 if i >= ci {
-                    let fromX = rightStart - s.frame.minX
-                    self.addTrail(to: root, width: s.frame.width, y: y, fromX: fromX, toX: toX, movingLeft: true,
-                                  color: color, t0: t0, dur: dur, hold: hold)
-                    self.addComet(to: root, y: y, fromX: fromX, toX: toX, movingLeft: true, color: color, t0: t0, dur: dur)
+                    self.beam(root, s, vertical: vertical, cross: cross, from: highStart, to: end,
+                              color: color, t0: t0, dur: dur, hold: hold)
                 }
                 if s == center {
-                    self.addBurst(to: root, at: CGPoint(x: toX, y: y), color: color, t0: t0 + dur - 0.12)
+                    self.addBurst(to: root, at: CGPoint(x: center.frame.midX - s.frame.minX, y: center.frame.midY - s.frame.minY),
+                                  color: color, t0: t0 + dur - 0.12)
                     self.showCard(center: NSPoint(x: center.frame.midX, y: center.frame.midY), app: app, kind: kind,
                                   title: title, subtitle: subtitle, body: body, color: color,
                                   delay: 0.05 + dur - 0.15, seconds: cfg.cardSeconds, gen: gen, onConfirm: onConfirm)
@@ -1356,6 +1394,91 @@ final class Sweep {
                 self.tearDown()
             }
         }
+    }
+
+    /// 네 꼭짓점: 고른 모니터 한 대의 네 모서리에서 빛이 동시에 출발해 한 점으로 모이고, 그 자리에서 빛이 퍼지며 카드가 뜬다.
+    /// 그 모니터에 앱 창이 보이면 창 가운데로 모이고 창 테두리를 두른다. 아니면 화면 가운데로 모인다.
+    /// screenKey: "auto"(앱 창이 있는 모니터, 없으면 노트북 화면)·"primary"(메뉴 막대가 있는 모니터)·모니터 이름
+    private func runCorners(app: NoteApp, kind: Kind, title: String, subtitle: String, body: String, cfg: Config,
+                            gen: Int, onConfirm: @escaping () -> Void, screenKey: String) {
+        let screens = NSScreen.screens
+        let appWin = appWindowRect(app)
+        let appScreen = appWin.flatMap { r in screens.first { $0.frame.contains(NSPoint(x: r.midX, y: r.midY)) } }
+        let fallback = appScreen ?? builtinScreen() ?? screens[0]
+        let s: NSScreen
+        switch screenKey {
+        case "auto": s = fallback
+        case "primary": s = screens[0]
+        default: s = screens.first { $0.localizedName == screenKey } ?? fallback
+        }
+        let onApp = appWin != nil && appScreen == s
+        let p = onApp ? NSPoint(x: appWin!.midX, y: appWin!.midY) : NSPoint(x: s.frame.midX, y: s.frame.midY)
+        let color = cfg.color(for: app)
+        let dur = cfg.sweepSeconds
+        let hold = cfg.holdSeconds
+        log("  빛줄기: \(s.localizedName) 의 네 꼭짓점에서 \(onApp ? "앱 창" : "화면 가운데")로")
+
+        let w = makeOverlay(s)
+        w.orderFrontRegardless()
+        windows = [w]
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            guard let self, self.generation == gen else { return }
+            let t0 = CACurrentMediaTime() + 0.05
+            let root = w.contentView!.layer!
+            let W = s.frame.width, H = s.frame.height
+            let t = CGPoint(x: p.x - s.frame.minX, y: p.y - s.frame.minY)
+            for c in [CGPoint(x: 0, y: 0), CGPoint(x: W, y: 0), CGPoint(x: 0, y: H), CGPoint(x: W, y: H)] {
+                // 꼭짓점에서 모이는 점 쪽으로 돌린 틀 안에 가로 빛줄기를 그린다. 거리가 달라도 같은 시간에 도착한다
+                let len = hypot(t.x - c.x, t.y - c.y)
+                let f = self.frameLayer(root, at: c, angle: atan2(t.y - c.y, t.x - c.x))
+                self.addTrail(to: f, width: len, y: 0, fromX: 0, toX: len, movingLeft: false,
+                              color: color, t0: t0, dur: dur, hold: hold)
+                self.addComet(to: f, y: 0, fromX: 0, toX: len, movingLeft: false, color: color, t0: t0, dur: dur)
+            }
+            self.addBurst(to: root, at: t, color: color, t0: t0 + dur - 0.12)
+            if onApp, let r = appWin {
+                let local = NSRect(x: r.minX - s.frame.minX, y: r.minY - s.frame.minY, width: r.width, height: r.height)
+                let screenBox = NSRect(origin: .zero, size: s.frame.size).insetBy(dx: 8, dy: 8)
+                let ring = local.insetBy(dx: -5, dy: -5).intersection(screenBox)
+                if !ring.isEmpty { self.addRing(to: root, rect: ring, color: color, t0: t0 + dur - 0.1, hold: hold) }
+            }
+            self.showCard(center: p, app: app, kind: kind, title: title, subtitle: subtitle, body: body,
+                          color: color, delay: 0.05 + dur - 0.15, seconds: cfg.cardSeconds, gen: gen, onConfirm: onConfirm)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05 + dur + hold + 0.9) { [weak self] in
+                guard let self, self.generation == gen else { return }
+                self.tearDown()
+            }
+        }
+    }
+
+    /// 화면 s 의 root 에 빛줄기 하나(자취 + 머리). from·to 는 주축의 전역 좌표, cross 는 교차축의 전역 좌표.
+    /// 세로는 가로 빛줄기를 90° 돌린 틀 안에 그린다 — 틀의 (u, v) 가 화면의 (x0 − v, u) 로 가서 u 가 화면의 y 가 된다.
+    private func beam(_ root: CALayer, _ s: NSScreen, vertical: Bool, cross: CGFloat, from: CGFloat, to: CGFloat,
+                      color: NSColor, t0: CFTimeInterval, dur: Double, hold: Double) {
+        if !vertical {
+            let y = cross - s.frame.minY, fx = from - s.frame.minX, tx = to - s.frame.minX
+            addTrail(to: root, width: s.frame.width, y: y, fromX: fx, toX: tx, movingLeft: tx < fx,
+                     color: color, t0: t0, dur: dur, hold: hold)
+            addComet(to: root, y: y, fromX: fx, toX: tx, movingLeft: tx < fx, color: color, t0: t0, dur: dur)
+            return
+        }
+        let f = frameLayer(root, at: CGPoint(x: cross - s.frame.minX, y: 0), angle: .pi / 2)
+        let fy = from - s.frame.minY, ty = to - s.frame.minY
+        addTrail(to: f, width: s.frame.height, y: 0, fromX: fy, toX: ty, movingLeft: ty < fy,
+                 color: color, t0: t0, dur: dur, hold: hold)
+        addComet(to: f, y: 0, fromX: fy, toX: ty, movingLeft: ty < fy, color: color, t0: t0, dur: dur)
+    }
+
+    /// p 에 놓고 angle(라디안, 시계 반대 방향)만큼 돌린 빈 틀. 안에 그린 가로 빛줄기가 그 방향으로 간다.
+    private func frameLayer(_ root: CALayer, at p: CGPoint, angle: CGFloat) -> CALayer {
+        let f = CALayer()
+        f.bounds = .zero
+        f.anchorPoint = .zero
+        f.position = p
+        f.setAffineTransform(CGAffineTransform(rotationAngle: angle))
+        root.addSublayer(f)
+        return f
     }
 
     /// 두 빛이 만난 자리: 밝은 섬광 + 퍼져 나가는 고리 두 겹
@@ -2462,13 +2585,13 @@ final class App: NSObject, NSApplicationDelegate {
             if !w.isVisible { settingsModel?.reload() }
         } else {
             let model = SettingsModel()
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 780),
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 780),
                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
                              backing: .buffered, defer: false)
             w.title = "ChatAlert 설정"
             w.isReleasedWhenClosed = false
             w.contentViewController = NSHostingController(rootView: SettingsView(m: model, close: { [weak w] in w?.close() }))
-            w.setContentSize(NSSize(width: 640, height: 780))
+            w.setContentSize(NSSize(width: 760, height: 780))
             w.center()
             // 닫으면 다시 메뉴 막대 앱으로(Dock·⌘Tab 에서 빠진다)
             NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
@@ -2663,6 +2786,7 @@ final class SettingsModel: ObservableObject {
     // 앱별
     @Published var colors: [NoteApp: Color] = [:]
     @Published var dirs: [NoteApp: SweepDir] = [:]
+    @Published var cornerScreens: [NoteApp: String] = [:]
     @Published var hide: Set<NoteApp> = []
     // 효과
     @Published var sweepSeconds = 1.3
@@ -2706,6 +2830,7 @@ final class SettingsModel: ObservableObject {
         emails = c.myEmails.joined(separator: ", ")
         colors = Dictionary(uniqueKeysWithValues: NoteApp.allCases.map { ($0, Color(nsColor: c.color(for: $0))) })
         dirs = c.sweepDir
+        cornerScreens = c.cornerScreens
         hide = c.hideContentApps
         sweepSeconds = c.sweepSeconds; holdSeconds = c.holdSeconds; cardSeconds = c.cardSeconds
         bubbleSeconds = c.bubbleSeconds; bubbleMax = Double(c.bubbleMax)
@@ -2743,6 +2868,7 @@ final class SettingsModel: ObservableObject {
         j["myEmails"] = Self.list(emails)
         j["appColors"] = Dictionary(uniqueKeysWithValues: NoteApp.allCases.map { ($0.rawValue, Self.hex(colors[$0] ?? .white)) })
         j["sweepDirections"] = Dictionary(uniqueKeysWithValues: NoteApp.allCases.map { ($0.rawValue, (dirs[$0] ?? $0.defaultSweep).rawValue) })
+        j["cornerScreens"] = Dictionary(uniqueKeysWithValues: NoteApp.allCases.map { ($0.rawValue, cornerScreens[$0] ?? "auto") })
         j["hideContent"] = NoteApp.allCases.filter { hide.contains($0) }.map(\.rawValue)
         j["sweepSeconds"] = sweepSeconds; j["holdSeconds"] = holdSeconds; j["cardSeconds"] = cardSeconds
         j["bubbleSeconds"] = bubbleSeconds; j["bubbleMax"] = Int(bubbleMax)
@@ -2807,10 +2933,29 @@ struct SettingsView: View {
                                 Text("자동 — 반대편 모니터부터").tag(SweepDir.auto)
                                 Text("← 왼쪽으로").tag(SweepDir.left)
                                 Text("오른쪽으로 →").tag(SweepDir.right)
-                                Text("양쪽 → 가운데").tag(SweepDir.both)
+                                Text("↑ 위로").tag(SweepDir.up)
+                                Text("↓ 아래로").tag(SweepDir.down)
+                                Text("양옆 → 가운데").tag(SweepDir.both)
+                                Text("위아래 → 가운데").tag(SweepDir.updown)
+                                Text("네 꼭짓점 → 한 점").tag(SweepDir.corners)
                             }
                             .labelsHidden()
                             .frame(width: 200)
+                            // 네 꼭짓점을 고르면 어느 모니터에서 할지 고르는 칸이 나온다
+                            if (m.dirs[a] ?? a.defaultSweep) == .corners {
+                                Picker("", selection: Binding(get: { m.cornerScreens[a] ?? "auto" }, set: { m.cornerScreens[a] = $0 })) {
+                                    Text("앱 창이 있는 모니터").tag("auto")
+                                    Text("주 모니터").tag("primary")
+                                    ForEach(NSScreen.screens.map(\.localizedName), id: \.self) { n in Text(n).tag(n) }
+                                    let saved = m.cornerScreens[a] ?? "auto"
+                                    if saved != "auto", saved != "primary", !NSScreen.screens.contains(where: { $0.localizedName == saved }) {
+                                        Text("연결 안 된 모니터 (\(saved))").tag(saved)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(width: 170)
+                                .help("네 꼭짓점 빛이 모일 모니터")
+                            }
                             Spacer()
                             Toggle("내용 숨김", isOn: Binding(get: { m.hide.contains(a) },
                                                            set: { if $0 { m.hide.insert(a) } else { m.hide.remove(a) } }))
@@ -2819,7 +2964,7 @@ struct SettingsView: View {
                 } header: {
                     Text("앱별 색·빛줄기 방향")
                 } footer: {
-                    note("자동은 앱 창이 있는 자리의 반대편 끝 모니터에서 빛줄기가 출발합니다(창이 안 보이면 노트북 화면 기준). 내용 숨김을 켠 앱은 보낸 사람·본문 없이 '새 메시지가 왔습니다'만 띄웁니다.")
+                    note("자동은 앱 창이 있는 자리의 반대편 끝 모니터에서 빛줄기가 출발합니다(창이 안 보이면 노트북 화면 기준). 모니터를 위아래로 쌓아 두었으면 자동은 세로로 지나갑니다. 네 꼭짓점은 고른 모니터의 네 모서리에서 빛이 나와 앱 창(없으면 화면 가운데)으로 모입니다. 내용 숨김을 켠 앱은 보낸 사람·본문 없이 '새 메시지가 왔습니다'만 띄웁니다.")
                 }
 
                 Section("효과") {

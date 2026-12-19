@@ -88,7 +88,9 @@ static class Log
 enum NoteApp { Slack, Kakao, Discord, ChatPlus, Mail }
 
 /// 빛줄기 방향. Auto 는 앱 창이 있는 자리의 반대편 끝 모니터에서 출발한다(창이 왼쪽에 있으면 오른쪽 끝에서).
-enum SweepDir { Left, Right, Both, Auto }
+/// 모니터가 위아래로 쌓여 있으면 Auto 는 세로로 간다. Both 는 양옆에서, BothV 는 위아래에서 가운데로 모인다.
+/// Corners 는 고른 모니터 한 대의 네 꼭짓점에서 빛이 나와 한 점(앱 창 가운데, 없으면 화면 가운데)으로 모인다.
+enum SweepDir { Left, Right, Both, Auto, Up, Down, BothV, Corners }
 
 enum Kind { Mention, Dm, Activity }
 
@@ -186,6 +188,8 @@ sealed class Config
     public double HoldSeconds = 2.8;
     public Dictionary<NoteApp, string> AppColors = NoteAppInfo.All.ToDictionary(a => a, a => a.DefaultColor());
     public Dictionary<NoteApp, SweepDir> SweepDirs = NoteAppInfo.All.ToDictionary(a => a, a => a.DefaultSweep());
+    // 네 꼭짓점 방식에서 쓸 모니터: "auto"(앱 창이 있는 모니터, 없으면 주 모니터)·"primary"·모니터 장치 이름(\\.\DISPLAY2 등)
+    public Dictionary<NoteApp, string> CornerScreens = NoteAppInfo.All.ToDictionary(a => a, a => "auto");
     public Dictionary<NoteApp, string[]> Sources = NoteAppInfo.All.ToDictionary(a => a, a => a.DefaultSources());
     public bool MailEnabled = true;
     public List<string> MyEmails = new();
@@ -250,8 +254,17 @@ sealed class Config
                     case "right": c.SweepDirs[a] = SweepDir.Right; break;
                     case "both": c.SweepDirs[a] = SweepDir.Both; break;
                     case "auto": c.SweepDirs[a] = SweepDir.Auto; break;
+                    case "up": c.SweepDirs[a] = SweepDir.Up; break;
+                    case "down": c.SweepDirs[a] = SweepDir.Down; break;
+                    case "updown": c.SweepDirs[a] = SweepDir.BothV; break;
+                    case "corners": c.SweepDirs[a] = SweepDir.Corners; break;
                 }
             }
+        // "cornerScreens": {"slack": "auto" | "primary" | "\\.\DISPLAY2"} — 네 꼭짓점 방식의 모니터
+        if (j.TryGetProperty("cornerScreens", out var cs0) && cs0.ValueKind == JsonValueKind.Object)
+            foreach (var p in cs0.EnumerateObject())
+                if (NoteAppInfo.FromKey(p.Name) is { } a && p.Value.ValueKind == JsonValueKind.String && p.Value.GetString()!.Length > 0)
+                    c.CornerScreens[a] = p.Value.GetString()!;
         // "windowsSources": {"slack": ["com.squirrel.slack.slack", ...]} — 앱별 알림 발신자 규칙을 통째로 바꾼다
         if (j.TryGetProperty("windowsSources", out var src) && src.ValueKind == JsonValueKind.Object)
             foreach (var p in src.EnumerateObject())
